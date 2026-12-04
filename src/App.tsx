@@ -790,11 +790,22 @@ export default function App() {
 
     setIsDispatchingWebhook(true);
     try {
+      const compactBatchPayload = modifiedProducts.map((p) => ({
+        id: p.id,
+        name: p.name,
+        price: p.price,
+        regularPrice: p.regularPrice,
+        salePrice: p.salePrice ?? null,
+        stockStatus: p.stockStatus,
+        stockQuantity: p.stockQuantity,
+        ...(p.isNew ? { isNew: true, sku: p.sku, category: p.category, imageUrl: p.imageUrl, imageId: p.imageId } : {}),
+      }));
+
       const batchRes = await fetch('/api/woocommerce/batch', {
         method: 'POST',
         headers: getAuthHeaders(),
         credentials: 'include',
-        body: JSON.stringify({ products: modifiedProducts }),
+        body: JSON.stringify({ products: compactBatchPayload }),
       });
       const batchData = await batchRes.json().catch(() => ({}));
 

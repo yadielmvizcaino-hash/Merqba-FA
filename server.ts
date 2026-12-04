@@ -1508,11 +1508,14 @@ app.post('/api/woocommerce/batch', async (req, res) => {
     });
 
   const adminHeaders = getWcAdminHeaders();
-  if (!adminHeaders) {
-    return res.status(503).json({
+  let vendorHeaders = await getVendorSessionHeaders(session, false);
+
+  if (!adminHeaders && !vendorHeaders) {
+    return res.status(401).json({
       success: false,
+      authRequired: true,
       savedToWooCommerce: false,
-      message: 'Configuración de sincronización en lote no disponible en el servidor.',
+      message: 'Tu sesión en la tienda expiró. Inicia sesión nuevamente para aplicar los cambios.',
     });
   }
 
@@ -1524,6 +1527,143 @@ app.post('/api/woocommerce/batch', async (req, res) => {
   let createdCount = 0;
   let lastErrorDetail = '';
 
+  const collectUpdatedItemResult = (item: any, fallbackId?: number) => {
+    const itemId = Number(item?.id || fallbackId);
+    if (itemId <= 0) return;
+    succeededIds.push(itemId);
+    const reg = item?.regular_price !== undefined && item?.regular_price !== '' ? parseFloat(item.regular_price) : undefined;
+    const sale = item?.sale_price !== undefined && item?.sale_price !== '' ? parseFloat(item.sale_price) : undefined;
+    const pr = item?.price !== undefined && item?.price !== '' ? parseFloat(item.price) : sale ?? reg;
+    const patchFields: Record<string, any> = {};
+    if (item?.name) patchFields.name = item.name;
+    if (reg !== undefined && !isNaN(reg)) patchFields.regularPrice = reg;
+    if (pr !== undefined && !isNaN(pr)) patchFields.price = pr;
+    patchFields.salePrice = sale !== undefined && !isNaN(sale) ? sale : undefined;
+    if (item?.stock_status) patchFields.stockStatus = item.stock_status;
+    if (item?.stock_quantity !== undefined && item?.stock_quantity !== null) patchFields.stockQuantity = Number(item.stock_quantity);
+    cachePatches.push({ id: itemId, fields: patchFields });
+  };
+
+  // Controlled Dokan Lite vendor-session processor (max 3 concurrent requests, per-product lock)
+  const runDokanBatchChunk = async (updates: any[], creates: any[]) => {
+    if (!vendorHeaders) {
+      vendorHeaders = await getVendorSessionHeaders(session, true);
+    }
+    if (!vendorHeaders) {
+      for (const u of updates) failedItems.push({ id: Number(u.id), error: 'Sesión de tienda expirada' });
+      for (const _c of creates) failedItems.push({ id: 0, error: 'Sesión de tienda expirada' });
+      lastErrorDetail = 'Sesión de tienda expirada';
+      return;
+    }
+
+    const CONCURRENCY = 3;
+    for (let i = 0; i < updates.length; i += CONCURRENCY) {
+      const slice = updates.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        slice.map((u) =>
+          withProductLock(Number(u.id), async () => {
+            const dokanBody: Record<string, any> = { ...u };
+            delete dokanBody.id;
+            if (Array.isArray(dokanBody.images) && dokanBody.images[0]) {
+              dokanBody.images = dokanBody.images.map((img: any, idx: number) => ({
+                ...img,
+                position: idx,
+                ...(idx === 0 ? { is_featured: true } : {}),
+              }));
+            }
+
+            const executePut = async (headersToUse: Record<string, string>) => {
+              const ctrl = new AbortController();
+              const timer = setTimeout(() => ctrl.abort(), 10000);
+              const t0 = performance.now();
+              externalRequests++;
+              try {
+                const resDokan = await fetch(`${WC_STORE_URL}/wp-json/dokan/v1/products/${u.id}`, {
+                  method: 'PUT',
+                  headers: headersToUse,
+                  body: JSON.stringify(dokanBody),
+                  signal: ctrl.signal,
+                });
+                clearTimeout(timer);
+                externalDurationMs += Math.round(performance.now() - t0);
+                return resDokan;
+              } catch (err) {
+                clearTimeout(timer);
+                externalDurationMs += Math.round(performance.now() - t0);
+                throw err;
+              }
+            };
+
+            try {
+              let dokanRes = await executePut(vendorHeaders!);
+              if (dokanRes.status === 401 || dokanRes.status === 403) {
+                const refreshed = await getVendorSessionHeaders(session, true);
+                if (refreshed) {
+                  vendorHeaders = refreshed;
+                  dokanRes = await executePut(refreshed);
+                }
+              }
+
+              if (dokanRes.ok) {
+                const bodyJson = await dokanRes.json().catch(() => null);
+                collectUpdatedItemResult(bodyJson || u, Number(u.id));
+              } else {
+                const txt = await dokanRes.text().catch(() => '');
+                const msg = `Dokan HTTP ${dokanRes.status}: ${sanitizeLogMessage(txt).slice(0, 120)}`;
+                lastErrorDetail = msg;
+                failedItems.push({ id: Number(u.id), error: msg });
+              }
+            } catch (e: any) {
+              const msg = sanitizeLogMessage(e?.message || 'Error de conexión');
+              lastErrorDetail = msg;
+              failedItems.push({ id: Number(u.id), error: msg });
+            }
+          })
+        )
+      );
+    }
+
+    for (let i = 0; i < creates.length; i += CONCURRENCY) {
+      const slice = creates.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        slice.map(async (c) => {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 12000);
+          const t0 = performance.now();
+          externalRequests++;
+          try {
+            const resCreate = await fetch(`${WC_STORE_URL}/wp-json/dokan/v1/products`, {
+              method: 'POST',
+              headers: vendorHeaders!,
+              body: JSON.stringify(c),
+              signal: ctrl.signal,
+            });
+            clearTimeout(timer);
+            externalDurationMs += Math.round(performance.now() - t0);
+            if (resCreate.ok) {
+              const created = await resCreate.json().catch(() => null);
+              if (created?.id) {
+                createdCount++;
+                recordVendorProductOwnership(session.vendorId, [Number(created.id)]);
+              }
+            } else {
+              const txt = await resCreate.text().catch(() => '');
+              const msg = `Dokan HTTP ${resCreate.status}: ${sanitizeLogMessage(txt).slice(0, 120)}`;
+              lastErrorDetail = msg;
+              failedItems.push({ id: 0, error: msg });
+            }
+          } catch (e: any) {
+            clearTimeout(timer);
+            externalDurationMs += Math.round(performance.now() - t0);
+            const msg = sanitizeLogMessage(e?.message || 'Error de conexión');
+            lastErrorDetail = msg;
+            failedItems.push({ id: 0, error: msg });
+          }
+        })
+      );
+    }
+  };
+
   const chunks: Array<{ create?: any[]; update?: any[] }> = [];
   for (let i = 0; i < updateItems.length; i += MAX_CHUNK_SIZE) {
     chunks.push({ update: updateItems.slice(i, i + MAX_CHUNK_SIZE) });
@@ -1532,69 +1672,71 @@ app.post('/api/woocommerce/batch', async (req, res) => {
     chunks.push({ create: createItems.slice(i, i + MAX_CHUNK_SIZE) });
   }
 
-  for (const chunkPayload of chunks) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 18000);
-    const tBatch = performance.now();
-    externalRequests++;
+  if (!adminHeaders) {
+    // No WC consumer keys configured on this server (e.g. Shared App): run directly via authenticated Dokan vendor session
+    await runDokanBatchChunk(updateItems, createItems);
+  } else {
+    for (const chunkPayload of chunks) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 18000);
+      const tBatch = performance.now();
+      externalRequests++;
 
-    try {
-      const response = await fetch(buildWcApiUrl('/wp-json/wc/v3/products/batch'), {
-        method: 'POST',
-        headers: adminHeaders,
-        body: JSON.stringify(chunkPayload),
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      externalDurationMs += Math.round(performance.now() - tBatch);
+      try {
+        const response = await fetch(buildWcApiUrl('/wp-json/wc/v3/products/batch'), {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify(chunkPayload),
+          signal: controller.signal,
+        });
+        clearTimeout(timeout);
+        externalDurationMs += Math.round(performance.now() - tBatch);
 
-      if (!response.ok) {
-        const errText = await response.text().catch(() => '');
-        lastErrorDetail = `HTTP ${response.status}: ${sanitizeLogMessage(errText).slice(0, 180)}`;
+        if (!response.ok) {
+          const errText = await response.text().catch(() => '');
+          lastErrorDetail = `HTTP ${response.status}: ${sanitizeLogMessage(errText).slice(0, 180)}`;
+          // If WooCommerce batch rejected credentials (401/403), transparently fall back to vendor's Dokan session
+          if ((response.status === 401 || response.status === 403) && vendorHeaders) {
+            await runDokanBatchChunk(chunkPayload.update || [], chunkPayload.create || []);
+            continue;
+          }
+          for (const u of chunkPayload.update || []) {
+            failedItems.push({ id: Number(u.id), error: lastErrorDetail });
+          }
+          for (const _c of chunkPayload.create || []) {
+            failedItems.push({ id: 0, error: lastErrorDetail });
+          }
+          continue;
+        }
+
+        const responseData = await response.json();
+        const updatedResults = Array.isArray(responseData?.update) ? responseData.update : [];
+        const createdResults = Array.isArray(responseData?.create) ? responseData.create : [];
+
+        for (const item of updatedResults) {
+          const itemId = Number(item?.id);
+          if (item?.error) {
+            failedItems.push({ id: itemId, error: item.error.message || 'Error al actualizar ítem' });
+          } else if (itemId > 0) {
+            collectUpdatedItemResult(item);
+          }
+        }
+
+        for (const cr of createdResults) {
+          if (cr?.error) {
+            failedItems.push({ id: 0, error: cr.error.message || 'Error al crear producto en lote' });
+          } else if (cr?.id) {
+            createdCount++;
+            recordVendorProductOwnership(session.vendorId, [Number(cr.id)]);
+          }
+        }
+      } catch (err: any) {
+        clearTimeout(timeout);
+        externalDurationMs += Math.round(performance.now() - tBatch);
+        lastErrorDetail = sanitizeLogMessage(err?.message || 'Timeout de red');
         for (const u of chunkPayload.update || []) {
           failedItems.push({ id: Number(u.id), error: lastErrorDetail });
         }
-        continue;
-      }
-
-      const responseData = await response.json();
-      const updatedResults = Array.isArray(responseData?.update) ? responseData.update : [];
-      const createdResults = Array.isArray(responseData?.create) ? responseData.create : [];
-
-      for (const item of updatedResults) {
-        const itemId = Number(item?.id);
-        if (item?.error) {
-          failedItems.push({ id: itemId, error: item.error.message || 'Error al actualizar ítem' });
-        } else if (itemId > 0) {
-          succeededIds.push(itemId);
-          const reg = item.regular_price !== undefined && item.regular_price !== '' ? parseFloat(item.regular_price) : undefined;
-          const sale = item.sale_price !== undefined && item.sale_price !== '' ? parseFloat(item.sale_price) : undefined;
-          const pr = item.price !== undefined && item.price !== '' ? parseFloat(item.price) : sale ?? reg;
-          const patchFields: Record<string, any> = {};
-          if (item.name) patchFields.name = item.name;
-          if (reg !== undefined && !isNaN(reg)) patchFields.regularPrice = reg;
-          if (pr !== undefined && !isNaN(pr)) patchFields.price = pr;
-          patchFields.salePrice = sale !== undefined && !isNaN(sale) ? sale : undefined;
-          if (item.stock_status) patchFields.stockStatus = item.stock_status;
-          if (item.stock_quantity !== undefined && item.stock_quantity !== null) patchFields.stockQuantity = Number(item.stock_quantity);
-          cachePatches.push({ id: itemId, fields: patchFields });
-        }
-      }
-
-      for (const cr of createdResults) {
-        if (cr?.error) {
-          failedItems.push({ id: 0, error: cr.error.message || 'Error al crear producto en lote' });
-        } else if (cr?.id) {
-          createdCount++;
-          recordVendorProductOwnership(session.vendorId, [Number(cr.id)]);
-        }
-      }
-    } catch (err: any) {
-      clearTimeout(timeout);
-      externalDurationMs += Math.round(performance.now() - tBatch);
-      lastErrorDetail = sanitizeLogMessage(err?.message || 'Timeout de red');
-      for (const u of chunkPayload.update || []) {
-        failedItems.push({ id: Number(u.id), error: lastErrorDetail });
       }
     }
   }
