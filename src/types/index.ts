@@ -62,3 +62,62 @@ export interface StoreConfig {
 
 export type StatusFilter = 'all' | 'instock' | 'outofstock' | 'lowstock' | 'modified';
 export type SortOption = 'name-asc' | 'name-desc' | 'price-asc' | 'price-desc' | 'stock-asc' | 'stock-desc' | 'id-asc' | 'id-desc';
+
+export type OrderStatus =
+  | 'completed'
+  | 'processing'
+  | 'pending'
+  | 'on-hold'
+  | 'cancelled'
+  | 'refunded'
+  | 'failed'
+  | string;
+
+export interface OrderLineItem {
+  id: number;
+  name: string;
+  productId: number;
+  sku: string;
+  quantity: number;
+  price: number;
+  subtotal: number;
+  total: number;
+}
+
+export interface StoreOrder {
+  id: number;
+  number: string;
+  vendorId: number;
+  status: OrderStatus;
+  currency: string;
+  dateCreated: string;
+  datePaid?: string;
+  dateCompleted?: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone?: string;
+  shippingAddress?: string;
+  paymentMethodTitle: string;
+  itemsCount: number;
+  lineItems: OrderLineItem[];
+  subtotal: number;
+  shippingTotal: number;
+  discountTotal: number;
+  taxTotal: number;
+  total: number;
+  vendorEarning: number;
+  refundTotal: number;
+  customerNote?: string;
+}
+
+export interface OrdersSummary {
+  totalOrders: number;
+  completed: number;
+  processing: number;
+  onHold: number;
+  pending: number;
+  cancelled: number;
+  refunded: number;
+  failed: number;
+}
+

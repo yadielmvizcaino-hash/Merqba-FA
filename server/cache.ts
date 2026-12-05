@@ -243,20 +243,150 @@ export function setRecentIdempotentResponse(key: string, response: any): void {
   recentProductPayloads.set(key, { timestamp: Date.now(), response });
 }
 
+// Orders & Finance cache (per-vendor isolated, 45s fresh, 120s SWR)
+export interface OrderPageCacheData {
+  orders: any[];
+  total: number;
+  totalPages: number;
+  page: number;
+  perPage: number;
+  statusFilter: string;
+  search: string;
+  dateFrom: string;
+  dateTo: string;
+  metrics: {
+    grossTotal: number;
+    netEarning: number;
+    completedTotal: number;
+    completedCount: number;
+    pendingTotal: number;
+    pendingCount: number;
+    refundedTotal: number;
+    currency: string;
+  };
+}
+
+export const ORDERS_FRESH_TTL_MS = 45 * 1000;
+export const ORDERS_STALE_TTL_MS = 120 * 1000;
+export const ORDERS_SUMMARY_TTL_MS = 45 * 1000;
+
+const orderPageCache = new Map<string, CacheEntry<OrderPageCacheData>>();
+const inFlightOrderQueries = new Map<string, Promise<OrderPageCacheData>>();
+
+const ordersSummaryCache = new Map<number, CacheEntry<any>>();
+const inFlightOrdersSummary = new Map<number, Promise<any>>();
+
+export function buildOrderCacheKey(
+  vendorId: number,
+  page: number,
+  perPage: number,
+  status: string,
+  search: string,
+  dateFrom: string,
+  dateTo: string
+): string {
+  return `${vendorId}:ord:p${page}:pp${perPage}:st${status.trim().toLowerCase()}:s${search.trim().toLowerCase()}:df${dateFrom}:dt${dateTo}`;
+}
+
+export function getCachedOrderPage(key: string): {
+  status: 'hit' | 'stale' | 'miss';
+  ageMs: number;
+  data?: OrderPageCacheData;
+} {
+  const entry = orderPageCache.get(key);
+  if (!entry) return { status: 'miss', ageMs: 0 };
+  const ageMs = Date.now() - entry.createdAt;
+  if (ageMs < ORDERS_FRESH_TTL_MS) {
+    return { status: 'hit', ageMs, data: entry.data };
+  }
+  if (ageMs < ORDERS_STALE_TTL_MS) {
+    return { status: 'stale', ageMs, data: entry.data };
+  }
+  orderPageCache.delete(key);
+  return { status: 'miss', ageMs };
+}
+
+export function setCachedOrderPage(key: string, data: OrderPageCacheData): void {
+  orderPageCache.set(key, { data, createdAt: Date.now() });
+}
+
+export function invalidateVendorOrderCache(vendorId: number): number {
+  const prefix = `${vendorId}:ord:`;
+  let removed = 0;
+  for (const key of orderPageCache.keys()) {
+    if (key.startsWith(prefix)) {
+      orderPageCache.delete(key);
+      removed++;
+    }
+  }
+  ordersSummaryCache.delete(vendorId);
+  return removed;
+}
+
+export function runSingleFlightOrderQuery(
+  flightKey: string,
+  fetcher: () => Promise<OrderPageCacheData>
+): { promise: Promise<OrderPageCacheData>; joinedExisting: boolean } {
+  const existing = inFlightOrderQueries.get(flightKey);
+  if (existing) {
+    return { promise: existing, joinedExisting: true };
+  }
+  const promise = fetcher().finally(() => {
+    inFlightOrderQueries.delete(flightKey);
+  });
+  inFlightOrderQueries.set(flightKey, promise);
+  return { promise, joinedExisting: false };
+}
+
+export function getCachedOrdersSummary(vendorId: number): any | null {
+  const entry = ordersSummaryCache.get(vendorId);
+  if (entry && Date.now() - entry.createdAt < ORDERS_SUMMARY_TTL_MS) {
+    return entry.data;
+  }
+  return null;
+}
+
+export function setCachedOrdersSummary(vendorId: number, data: any): void {
+  ordersSummaryCache.set(vendorId, { data, createdAt: Date.now() });
+}
+
+export function runSingleFlightOrdersSummary(vendorId: number, fetcher: () => Promise<any>): Promise<any> {
+  const existing = inFlightOrdersSummary.get(vendorId);
+  if (existing) return existing;
+  const promise = fetcher()
+    .then((summary) => {
+      setCachedOrdersSummary(vendorId, summary);
+      return summary;
+    })
+    .finally(() => {
+      inFlightOrdersSummary.delete(vendorId);
+    });
+  inFlightOrdersSummary.set(vendorId, promise);
+  return promise;
+}
+
 export function getCacheOverview(vendorId?: number) {
   let vendorPages = 0;
-  let totalPagesCached = productPageCache.size;
+  let vendorOrderPages = 0;
+  const totalPagesCached = productPageCache.size;
   if (vendorId) {
     const prefix = `${vendorId}:`;
+    const ordPrefix = `${vendorId}:ord:`;
     for (const k of productPageCache.keys()) {
       if (k.startsWith(prefix)) vendorPages++;
+    }
+    for (const k of orderPageCache.keys()) {
+      if (k.startsWith(ordPrefix)) vendorOrderPages++;
     }
   }
   return {
     totalProductPagesCached: totalPagesCached,
     vendorProductPagesCached: vendorId ? vendorPages : undefined,
+    vendorOrderPagesCached: vendorId ? vendorOrderPages : undefined,
     inFlightProductQueries: inFlightProductQueries.size,
+    inFlightOrderQueries: inFlightOrderQueries.size,
     activeProductLocks: productMutationLocks.size,
     categoriesCachedCount: vendorCategoriesCache.size,
   };
 }
+

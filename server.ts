@@ -23,6 +23,14 @@ import {
   getCacheOverview,
   PRODUCTS_FRESH_TTL_MS,
   VENDORS_TTL_MS,
+  buildOrderCacheKey,
+  getCachedOrderPage,
+  setCachedOrderPage,
+  invalidateVendorOrderCache,
+  runSingleFlightOrderQuery,
+  getCachedOrdersSummary,
+  runSingleFlightOrdersSummary,
+  ORDERS_FRESH_TTL_MS,
 } from './server/cache';
 import { recordOperationMetric, getDiagnosticsSummary, sanitizeLogMessage } from './server/logger';
 
@@ -74,6 +82,28 @@ const DOKAN_PRODUCT_FIELDS = [
   'tags',
   'date_modified',
   'store',
+].join(',');
+
+const DOKAN_ORDER_FIELDS = [
+  'id',
+  'seller_id',
+  'number',
+  'status',
+  'currency',
+  'date_created',
+  'discount_total',
+  'shipping_total',
+  'total',
+  'total_tax',
+  'customer_note',
+  'billing',
+  'shipping',
+  'payment_method_title',
+  'date_paid',
+  'date_completed',
+  'line_items',
+  'refunds',
+  'earning',
 ].join(',');
 
 app.use(express.json({ limit: '15mb' }));
@@ -1217,6 +1247,650 @@ app.get('/api/woocommerce/products', async (req, res) => {
       success: false,
       message: 'No se pudo cargar el inventario desde tu tienda. Intenta nuevamente en unos segundos.',
       errorDetail: sanitizeLogMessage(err?.message || ''),
+    });
+  }
+});
+
+function mapRawOrder(item: any, vendorId: number) {
+  const rawStatus = String(item?.status || 'pending').trim().replace(/^wc-/, '');
+  const billingName = [item?.billing?.first_name, item?.billing?.last_name].filter(Boolean).join(' ').trim();
+  const shippingName = [item?.shipping?.first_name, item?.shipping?.last_name].filter(Boolean).join(' ').trim();
+  const customerName = billingName || shippingName || item?.billing?.company || 'Cliente invitado';
+  const customerEmail = String(item?.billing?.email || '').trim();
+  const customerPhone = String(item?.billing?.phone || '').trim() || undefined;
+
+  const addrParts = [
+    item?.shipping?.address_1 || item?.billing?.address_1,
+    item?.shipping?.city || item?.billing?.city,
+    item?.shipping?.state || item?.billing?.state,
+  ]
+    .map((s) => String(s || '').trim())
+    .filter(Boolean);
+
+  const lineItemsRaw = Array.isArray(item?.line_items) ? item.line_items : [];
+  const lineItems = lineItemsRaw.map((li: any) => ({
+    id: Number(li?.id || 0),
+    name: String(li?.name || 'Producto'),
+    productId: Number(li?.product_id || 0),
+    sku: String(li?.sku || ''),
+    quantity: Math.max(1, Number(li?.quantity || 1)),
+    price: parseFloat(li?.price ?? 0) || 0,
+    subtotal: parseFloat(li?.subtotal ?? 0) || 0,
+    total: parseFloat(li?.total ?? 0) || 0,
+  }));
+
+  const itemsCount = lineItems.reduce((acc: number, li: any) => acc + li.quantity, 0);
+  const total = parseFloat(item?.total ?? 0) || 0;
+  const shippingTotal = parseFloat(item?.shipping_total ?? 0) || 0;
+  const discountTotal = parseFloat(item?.discount_total ?? 0) || 0;
+  const taxTotal = parseFloat(item?.total_tax ?? 0) || 0;
+  const lineItemsSubtotal = lineItems.reduce((acc: number, li: any) => acc + li.subtotal, 0);
+  const subtotal = lineItems.length > 0 ? lineItemsSubtotal : Math.max(0, total + discountTotal - shippingTotal - taxTotal);
+
+  const refundsRaw = Array.isArray(item?.refunds) ? item.refunds : [];
+  const refundTotal = refundsRaw.reduce((acc: number, rf: any) => acc + Math.abs(parseFloat(rf?.total ?? 0) || 0), 0);
+
+  const rawEarning = item?.earning !== null && item?.earning !== undefined && item?.earning !== '' ? parseFloat(item.earning) : NaN;
+  const vendorEarning = !isNaN(rawEarning) ? rawEarning : Math.max(0, total - refundTotal);
+
+  return {
+    id: Number(item?.id || 0),
+    number: String(item?.number || item?.id || ''),
+    vendorId: Number(item?.seller_id || vendorId),
+    status: rawStatus,
+    currency: String(item?.currency || 'USD').toUpperCase(),
+    dateCreated: String(item?.date_created || ''),
+    datePaid: item?.date_paid ? String(item.date_paid) : undefined,
+    dateCompleted: item?.date_completed ? String(item.date_completed) : undefined,
+    customerName,
+    customerEmail,
+    customerPhone,
+    shippingAddress: addrParts.length > 0 ? addrParts.join(', ') : undefined,
+    paymentMethodTitle: String(item?.payment_method_title || 'No especificado'),
+    itemsCount,
+    lineItems,
+    subtotal,
+    shippingTotal,
+    discountTotal,
+    taxTotal,
+    total,
+    vendorEarning,
+    refundTotal,
+    customerNote: item?.customer_note ? String(item.customer_note).trim() : undefined,
+  };
+}
+
+function computeOrderPageMetrics(orders: any[]) {
+  let grossTotal = 0;
+  let netEarning = 0;
+  let completedTotal = 0;
+  let completedCount = 0;
+  let pendingTotal = 0;
+  let pendingCount = 0;
+  let refundedTotal = 0;
+  const currency = orders[0]?.currency || 'USD';
+
+  for (const o of orders) {
+    const st = String(o.status || '').toLowerCase();
+    const isCancelledOrFailed = st === 'cancelled' || st === 'failed';
+    if (!isCancelledOrFailed) {
+      grossTotal += o.total;
+      netEarning += o.vendorEarning;
+    }
+    if (st === 'completed') {
+      completedTotal += o.total;
+      completedCount += 1;
+    } else if (st === 'processing' || st === 'pending' || st === 'on-hold') {
+      pendingTotal += o.total;
+      pendingCount += 1;
+    }
+    if (o.refundTotal > 0 || st === 'refunded') {
+      refundedTotal += o.refundTotal > 0 ? o.refundTotal : o.total;
+    }
+  }
+
+  return {
+    grossTotal: Math.round(grossTotal * 100) / 100,
+    netEarning: Math.round(netEarning * 100) / 100,
+    completedTotal: Math.round(completedTotal * 100) / 100,
+    completedCount,
+    pendingTotal: Math.round(pendingTotal * 100) / 100,
+    pendingCount,
+    refundedTotal: Math.round(refundedTotal * 100) / 100,
+    currency,
+  };
+}
+
+async function fetchDokanVendorOrdersPage(
+  session: ActiveSession,
+  vendorId: number,
+  params: {
+    page: number;
+    perPage: number;
+    status: string;
+    search: string;
+    dateFrom: string;
+    dateTo: string;
+  }
+) {
+  let externalRequests = 0;
+  let externalDurationMs = 0;
+
+  let vendorHeaders = await getVendorSessionHeaders(session, false);
+  if (!vendorHeaders) {
+    vendorHeaders = await getVendorSessionHeaders(session, true);
+  }
+  if (!vendorHeaders) {
+    const authErr: any = new Error('Tu sesión en la tienda expiró. Inicia sesión nuevamente.');
+    authErr.httpStatus = 401;
+    throw authErr;
+  }
+
+  const normalizedStatus = params.status.trim().toLowerCase().replace(/^wc-/, '') || 'all';
+  const cleanSearch = params.search.trim();
+  const isNumericOrderSearch = /^\d+$/.test(cleanSearch);
+  const hasDateRange = Boolean(params.dateFrom || params.dateTo);
+  const needsClientSideSlice = Boolean((cleanSearch && !isNumericOrderSearch) || hasDateRange);
+
+  const requestPageFromDokan = async (
+    targetPage: number,
+    targetPerPage: number,
+    useWcPrefixOnStatus: boolean
+  ) => {
+    const qs = new URLSearchParams({
+      page: String(targetPage),
+      per_page: String(targetPerPage),
+      seller_id: String(vendorId),
+      _fields: DOKAN_ORDER_FIELDS,
+    });
+    if (normalizedStatus !== 'all') {
+      qs.set('status', useWcPrefixOnStatus ? `wc-${normalizedStatus}` : normalizedStatus);
+    }
+    if (isNumericOrderSearch) {
+      qs.set('search', cleanSearch);
+    }
+
+    const doFetch = async (hdrs: Record<string, string>) => {
+      const ctrl = new AbortController();
+      const timeout = setTimeout(() => ctrl.abort(), 12000);
+      const t0 = performance.now();
+      externalRequests++;
+      try {
+        const res = await fetch(`${WC_STORE_URL}/wp-json/dokan/v1/orders?${qs.toString()}`, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'MerqbaFA/2.0',
+            Cookie: hdrs.Cookie,
+            'X-WP-Nonce': hdrs['X-WP-Nonce'],
+          },
+          signal: ctrl.signal,
+        });
+        clearTimeout(timeout);
+        externalDurationMs += Math.round(performance.now() - t0);
+        return res;
+      } catch (err) {
+        clearTimeout(timeout);
+        externalDurationMs += Math.round(performance.now() - t0);
+        throw err;
+      }
+    };
+
+    let res = await doFetch(vendorHeaders!);
+    if (res.status === 401 || res.status === 403) {
+      const refreshed = await getVendorSessionHeaders(session, true);
+      if (refreshed) {
+        vendorHeaders = refreshed;
+        res = await doFetch(refreshed);
+      }
+    }
+    return res;
+  };
+
+  let useWcPrefix = true;
+  const fetchPage = needsClientSideSlice ? 1 : params.page;
+  const fetchPerPage = needsClientSideSlice ? 50 : params.perPage;
+
+  let response = await requestPageFromDokan(fetchPage, fetchPerPage, useWcPrefix);
+  if (response.status === 400 && normalizedStatus !== 'all') {
+    const errText = await response.text().catch(() => '');
+    if (errText.includes('rest_invalid_param')) {
+      useWcPrefix = false;
+      response = await requestPageFromDokan(fetchPage, fetchPerPage, false);
+    } else if (errText.includes('rest_post_invalid_page_number')) {
+      return {
+        orders: [],
+        total: 0,
+        totalPages: 0,
+        page: params.page,
+        perPage: params.perPage,
+        statusFilter: normalizedStatus,
+        search: cleanSearch,
+        dateFrom: params.dateFrom,
+        dateTo: params.dateTo,
+        metrics: computeOrderPageMetrics([]),
+        externalRequests,
+        externalDurationMs,
+      };
+    } else {
+      const err: any = new Error(`Error al consultar ventas (HTTP 400): ${sanitizeLogMessage(errText).slice(0, 140)}`);
+      err.httpStatus = 502;
+      throw err;
+    }
+  }
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    const err: any = new Error(`Error al consultar ventas (HTTP ${response.status})`);
+    err.httpStatus = response.status === 401 || response.status === 403 ? response.status : 502;
+    err.detail = sanitizeLogMessage(errText).slice(0, 160);
+    throw err;
+  }
+
+  const rawList = await response.json();
+  if (!Array.isArray(rawList)) {
+    throw new Error('Formato de respuesta inesperado al consultar pedidos.');
+  }
+
+  let totalHeader = parseInt(response.headers.get('x-wp-total') || '', 10);
+  let totalPagesHeader = parseInt(response.headers.get('x-wp-totalpages') || '', 10);
+
+  // Bounded extra pages (max 2 more pages) ONLY when non-numeric search or date range is active across multiple pages
+  let combinedRaw = [...rawList];
+  if (needsClientSideSlice && !isNaN(totalPagesHeader) && totalPagesHeader > 1) {
+    const maxPagesToFetch = Math.min(3, totalPagesHeader);
+    for (let p = 2; p <= maxPagesToFetch; p++) {
+      const nextRes = await requestPageFromDokan(p, fetchPerPage, useWcPrefix);
+      if (nextRes.ok) {
+        const nextJson = await nextRes.json().catch(() => []);
+        if (Array.isArray(nextJson) && nextJson.length > 0) {
+          combinedRaw = combinedRaw.concat(nextJson);
+        }
+      }
+    }
+  }
+
+  // Strict vendor ownership filter on returned objects (defense-in-depth)
+  let mappedOrders = combinedRaw
+    .filter((o: any) => !o?.seller_id || Number(o.seller_id) === vendorId)
+    .map((o: any) => mapRawOrder(o, vendorId));
+
+  if (normalizedStatus !== 'all') {
+    mappedOrders = mappedOrders.filter((o) => o.status.toLowerCase() === normalizedStatus);
+  }
+
+  if (cleanSearch && !isNumericOrderSearch) {
+    const q = cleanSearch.toLowerCase();
+    mappedOrders = mappedOrders.filter(
+      (o) =>
+        o.number.toLowerCase().includes(q) ||
+        o.customerName.toLowerCase().includes(q) ||
+        o.customerEmail.toLowerCase().includes(q) ||
+        o.paymentMethodTitle.toLowerCase().includes(q) ||
+        o.lineItems.some((li: any) => li.name.toLowerCase().includes(q))
+    );
+  }
+
+  if (params.dateFrom) {
+    mappedOrders = mappedOrders.filter((o) => {
+      const day = o.dateCreated.slice(0, 10);
+      return day >= params.dateFrom;
+    });
+  }
+  if (params.dateTo) {
+    mappedOrders = mappedOrders.filter((o) => {
+      const day = o.dateCreated.slice(0, 10);
+      return day <= params.dateTo;
+    });
+  }
+
+  const metrics = computeOrderPageMetrics(mappedOrders);
+
+  if (needsClientSideSlice) {
+    const filteredTotal = mappedOrders.length;
+    const filteredTotalPages = filteredTotal > 0 ? Math.ceil(filteredTotal / params.perPage) : 1;
+    const startIdx = (params.page - 1) * params.perPage;
+    const pagedOrders = mappedOrders.slice(startIdx, startIdx + params.perPage);
+    return {
+      orders: pagedOrders,
+      total: filteredTotal,
+      totalPages: filteredTotalPages,
+      page: params.page,
+      perPage: params.perPage,
+      statusFilter: normalizedStatus,
+      search: cleanSearch,
+      dateFrom: params.dateFrom,
+      dateTo: params.dateTo,
+      metrics,
+      externalRequests,
+      externalDurationMs,
+    };
+  }
+
+  const total = !isNaN(totalHeader) ? totalHeader : mappedOrders.length;
+  const totalPages = !isNaN(totalPagesHeader) ? Math.max(1, totalPagesHeader) : total > 0 ? Math.ceil(total / params.perPage) : 1;
+
+  return {
+    orders: mappedOrders,
+    total,
+    totalPages,
+    page: params.page,
+    perPage: params.perPage,
+    statusFilter: normalizedStatus,
+    search: cleanSearch,
+    dateFrom: params.dateFrom,
+    dateTo: params.dateTo,
+    metrics,
+    externalRequests,
+    externalDurationMs,
+  };
+}
+
+// 2c. Vendor-Isolated Sales / Orders Endpoint (paginated, cached 45s + SWR + single-flight)
+app.get('/api/woocommerce/orders', async (req, res) => {
+  const start = performance.now();
+  const session = getSessionFromRequest(req);
+  if (!session) {
+    return res.status(401).json({
+      success: false,
+      authRequired: true,
+      message: 'Acceso no autorizado. Inicia sesión para consultar tus ventas.',
+    });
+  }
+
+  if (req.query.vendor_id !== undefined) {
+    const requestedVendorId = parseInt(String(req.query.vendor_id), 10);
+    if (!isNaN(requestedVendorId) && requestedVendorId !== session.vendorId) {
+      recordOperationMetric({
+        endpoint: '/api/woocommerce/orders',
+        opType: 'orders_forbidden',
+        vendorId: session.vendorId,
+        durationMs: Math.round(performance.now() - start),
+        externalRequests: 0,
+        externalDurationMs: 0,
+        productsCount: 0,
+        httpStatus: 403,
+        cacheStatus: 'n/a',
+        error: `Attempted cross-vendor orders read for vendor #${requestedVendorId}`,
+      });
+      return res.status(403).json({
+        success: false,
+        message: 'No tienes permiso para consultar las ventas de otra tienda.',
+      });
+    }
+  }
+
+  const vendorId = session.vendorId;
+  const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+  const perPage = Math.min(100, Math.max(1, parseInt(String(req.query.per_page || '25'), 10) || 25));
+  const statusFilter = String(req.query.status || 'all').trim();
+  const search = String(req.query.search || '').trim();
+  const dateFrom = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date_from || '')) ? String(req.query.date_from) : '';
+  const dateTo = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date_to || '')) ? String(req.query.date_to) : '';
+  const isForcedRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+
+  if (isForcedRefresh) {
+    invalidateVendorOrderCache(vendorId);
+  }
+
+  const cacheKey = buildOrderCacheKey(vendorId, page, perPage, statusFilter, search, dateFrom, dateTo);
+  const cached = getCachedOrderPage(cacheKey);
+
+  if (!isForcedRefresh && cached.status === 'hit' && cached.data) {
+    recordOperationMetric({
+      endpoint: '/api/woocommerce/orders',
+      opType: 'orders_list',
+      vendorId,
+      durationMs: Math.round(performance.now() - start),
+      externalRequests: 0,
+      externalDurationMs: 0,
+      productsCount: cached.data.orders.length,
+      httpStatus: 200,
+      cacheStatus: 'hit',
+    });
+    return res.json({
+      success: true,
+      ...cached.data,
+      cache: { status: 'hit', ageMs: cached.ageMs, ttlMs: ORDERS_FRESH_TTL_MS },
+    });
+  }
+
+  if (!isForcedRefresh && cached.status === 'stale' && cached.data) {
+    runSingleFlightOrderQuery(`${cacheKey}:bg`, async () => {
+      const fresh = await fetchDokanVendorOrdersPage(session, vendorId, {
+        page,
+        perPage,
+        status: statusFilter,
+        search,
+        dateFrom,
+        dateTo,
+      });
+      const payload = {
+        orders: fresh.orders,
+        total: fresh.total,
+        totalPages: fresh.totalPages,
+        page: fresh.page,
+        perPage: fresh.perPage,
+        statusFilter: fresh.statusFilter,
+        search: fresh.search,
+        dateFrom: fresh.dateFrom,
+        dateTo: fresh.dateTo,
+        metrics: fresh.metrics,
+      };
+      setCachedOrderPage(cacheKey, payload);
+      return payload;
+    }).promise.catch((err) => console.warn('[Orders SWR] Background refresh warning:', sanitizeLogMessage(err?.message || '')));
+
+    recordOperationMetric({
+      endpoint: '/api/woocommerce/orders',
+      opType: 'orders_list',
+      vendorId,
+      durationMs: Math.round(performance.now() - start),
+      externalRequests: 0,
+      externalDurationMs: 0,
+      productsCount: cached.data.orders.length,
+      httpStatus: 200,
+      cacheStatus: 'stale',
+    });
+    return res.json({
+      success: true,
+      ...cached.data,
+      cache: { status: 'stale', ageMs: cached.ageMs, ttlMs: ORDERS_FRESH_TTL_MS, revalidating: true },
+    });
+  }
+
+  const flightKey = isForcedRefresh ? `${cacheKey}:force` : cacheKey;
+  let extReqs = 0;
+  let extMs = 0;
+
+  try {
+    const { promise, joinedExisting } = runSingleFlightOrderQuery(flightKey, async () => {
+      const fetched = await fetchDokanVendorOrdersPage(session, vendorId, {
+        page,
+        perPage,
+        status: statusFilter,
+        search,
+        dateFrom,
+        dateTo,
+      });
+      extReqs = fetched.externalRequests;
+      extMs = fetched.externalDurationMs;
+      const payload = {
+        orders: fetched.orders,
+        total: fetched.total,
+        totalPages: fetched.totalPages,
+        page: fetched.page,
+        perPage: fetched.perPage,
+        statusFilter: fetched.statusFilter,
+        search: fetched.search,
+        dateFrom: fetched.dateFrom,
+        dateTo: fetched.dateTo,
+        metrics: fetched.metrics,
+      };
+      setCachedOrderPage(cacheKey, payload);
+      return payload;
+    });
+
+    const data = await promise;
+    recordOperationMetric({
+      endpoint: '/api/woocommerce/orders',
+      opType: isForcedRefresh ? 'orders_list_refresh' : 'orders_list',
+      vendorId,
+      durationMs: Math.round(performance.now() - start),
+      externalRequests: joinedExisting ? 0 : extReqs,
+      externalDurationMs: joinedExisting ? 0 : extMs,
+      productsCount: data.orders.length,
+      httpStatus: 200,
+      cacheStatus: isForcedRefresh ? 'bypass' : 'miss',
+    });
+
+    return res.json({
+      success: true,
+      ...data,
+      cache: {
+        status: isForcedRefresh ? 'bypass' : 'miss',
+        ageMs: 0,
+        ttlMs: ORDERS_FRESH_TTL_MS,
+        deduplicatedInFlight: joinedExisting,
+      },
+    });
+  } catch (err: any) {
+    const status = err?.httpStatus || 502;
+    recordOperationMetric({
+      endpoint: '/api/woocommerce/orders',
+      opType: 'orders_list',
+      vendorId,
+      durationMs: Math.round(performance.now() - start),
+      externalRequests: extReqs,
+      externalDurationMs: extMs,
+      productsCount: 0,
+      httpStatus: status,
+      cacheStatus: 'miss',
+      error: err?.message || 'Orders fetch error',
+    });
+
+    return res.status(status).json({
+      success: false,
+      authRequired: status === 401,
+      message:
+        status === 401
+          ? 'Tu sesión expiró. Inicia sesión nuevamente para consultar tus ventas.'
+          : 'No se pudieron cargar las ventas de tu tienda. Intenta nuevamente.',
+      errorDetail: sanitizeLogMessage(err?.message || ''),
+    });
+  }
+});
+
+// 2d. Vendor Orders Summary Endpoint (status counts across store, cached 45s)
+app.get('/api/woocommerce/orders/summary', async (req, res) => {
+  const start = performance.now();
+  const session = getSessionFromRequest(req);
+  if (!session) {
+    return res.status(401).json({ success: false, authRequired: true, message: 'Sesión requerida.' });
+  }
+
+  const vendorId = session.vendorId;
+  const isForcedRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  if (!isForcedRefresh) {
+    const cached = getCachedOrdersSummary(vendorId);
+    if (cached) {
+      return res.json({ success: true, summary: cached, cacheStatus: 'hit' });
+    }
+  }
+
+  let extReqs = 0;
+  let extMs = 0;
+  try {
+    const summary = await runSingleFlightOrdersSummary(vendorId, async () => {
+      let vendorHeaders = await getVendorSessionHeaders(session, false);
+      if (!vendorHeaders) {
+        vendorHeaders = await getVendorSessionHeaders(session, true);
+      }
+      if (!vendorHeaders) {
+        throw Object.assign(new Error('Sesión expirada'), { httpStatus: 401 });
+      }
+
+      const fetchSummary = async (hdrs: Record<string, string>) => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 9000);
+        const t0 = performance.now();
+        extReqs++;
+        try {
+          const r = await fetch(`${WC_STORE_URL}/wp-json/dokan/v1/orders/summary`, {
+            method: 'GET',
+            headers: {
+              Accept: 'application/json',
+              'User-Agent': 'MerqbaFA/2.0',
+              Cookie: hdrs.Cookie,
+              'X-WP-Nonce': hdrs['X-WP-Nonce'],
+            },
+            signal: ctrl.signal,
+          });
+          clearTimeout(timer);
+          extMs += Math.round(performance.now() - t0);
+          return r;
+        } catch (err) {
+          clearTimeout(timer);
+          extMs += Math.round(performance.now() - t0);
+          throw err;
+        }
+      };
+
+      let sRes = await fetchSummary(vendorHeaders);
+      if (sRes.status === 401 || sRes.status === 403) {
+        const refreshed = await getVendorSessionHeaders(session, true);
+        if (refreshed) {
+          sRes = await fetchSummary(refreshed);
+        }
+      }
+
+      if (!sRes.ok) {
+        throw Object.assign(new Error(`Orders summary HTTP ${sRes.status}`), { httpStatus: sRes.status === 401 ? 401 : 502 });
+      }
+
+      const raw = await sRes.json();
+      const getCount = (k: string) => Number(raw?.[`wc-${k}`] ?? raw?.[k] ?? 0) || 0;
+      const completed = getCount('completed');
+      const processing = getCount('processing');
+      const onHold = getCount('on-hold');
+      const pending = getCount('pending');
+      const cancelled = getCount('cancelled');
+      const refunded = getCount('refunded');
+      const failed = getCount('failed');
+      const computedSum = completed + processing + onHold + pending + cancelled + refunded + failed;
+      const totalOrders = Number(raw?.total ?? computedSum) || computedSum;
+
+      return {
+        totalOrders,
+        completed,
+        processing,
+        onHold,
+        pending,
+        cancelled,
+        refunded,
+        failed,
+      };
+    });
+
+    recordOperationMetric({
+      endpoint: '/api/woocommerce/orders/summary',
+      opType: 'orders_summary',
+      vendorId,
+      durationMs: Math.round(performance.now() - start),
+      externalRequests: extReqs,
+      externalDurationMs: extMs,
+      productsCount: summary.totalOrders,
+      httpStatus: 200,
+      cacheStatus: isForcedRefresh ? 'bypass' : 'miss',
+    });
+
+    return res.json({ success: true, summary, cacheStatus: 'miss' });
+  } catch (err: any) {
+    const status = err?.httpStatus || 502;
+    return res.status(status).json({
+      success: false,
+      authRequired: status === 401,
+      message: 'No se pudo obtener el resumen de pedidos.',
     });
   }
 });

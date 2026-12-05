@@ -17,7 +17,7 @@ import {
   resetAllData,
 } from './services/storage';
 import { dispatchProductsWebhook, enqueueIncrementalWebhook } from './services/webhook';
-import { Product, DokanVendor, StoreConfig, StatusFilter, SortOption, WebhookLog } from './types';
+import { Product, DokanVendor, StoreConfig, StatusFilter, SortOption, WebhookLog, StoreOrder, OrdersSummary } from './types';
 import { Header } from './components/Header';
 import { VendorBar } from './components/VendorBar';
 import { FilterBar } from './components/FilterBar';
@@ -32,7 +32,8 @@ import { BulkEditModal, BulkEditChanges } from './components/BulkEditModal';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { BottomMobileBar } from './components/BottomMobileBar';
 import { GuidedTour } from './components/GuidedTour';
-import { exportProductsToCsv } from './services/csvExport';
+import { FinanceView, FinanceDatePreset, OrderPageMetrics } from './components/FinanceView';
+import { exportProductsToCsv, exportOrdersToCsv } from './services/csvExport';
 import {
   Download,
   PackageSearch,
@@ -51,6 +52,8 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
+  Package,
+  TrendingUp,
 } from 'lucide-react';
 
 export default function App() {
@@ -111,6 +114,34 @@ export default function App() {
   const [isDeletingProduct, setIsDeletingProduct] = useState(false);
   const [isTourOpen, setIsTourOpen] = useState(false);
 
+  // Workspace navigation tab ('products' | 'finance')
+  const [activeTab, setActiveTab] = useState<'products' | 'finance'>('products');
+
+  // Finance / Store sales state
+  const [orders, setOrders] = useState<StoreOrder[]>([]);
+  const [ordersSummary, setOrdersSummary] = useState<OrdersSummary | null>(null);
+  const [ordersMetrics, setOrdersMetrics] = useState<OrderPageMetrics>({
+    grossTotal: 0,
+    netEarning: 0,
+    completedTotal: 0,
+    completedCount: 0,
+    pendingTotal: 0,
+    pendingCount: 0,
+    refundedTotal: 0,
+    currency: 'USD',
+  });
+  const [ordersPage, setOrdersPage] = useState(1);
+  const [ordersTotalPages, setOrdersTotalPages] = useState(1);
+  const [ordersTotal, setOrdersTotal] = useState(0);
+  const [ordersStatusFilter, setOrdersStatusFilter] = useState<string>('all');
+  const [ordersSearchQuery, setOrdersSearchQuery] = useState<string>('');
+  const [ordersDatePreset, setOrdersDatePreset] = useState<FinanceDatePreset>('all');
+  const [ordersDateFrom, setOrdersDateFrom] = useState<string>('');
+  const [ordersDateTo, setOrdersDateTo] = useState<string>('');
+  const [isLoadingOrders, setIsLoadingOrders] = useState<boolean>(false);
+  const [isRefreshingOrders, setIsRefreshingOrders] = useState<boolean>(false);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
+
   // Refs for fresh closures, request cancellation, and debouncing
   const productsRef = useRef<Product[]>(products);
   productsRef.current = products;
@@ -118,6 +149,9 @@ export default function App() {
   const isSyncInFlightRef = useRef<boolean>(false);
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const storageSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ordersAbortRef = useRef<AbortController | null>(null);
+  const ordersSearchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasLoadedOrdersOnceRef = useRef<boolean>(false);
 
   // Notifications
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -854,6 +888,195 @@ export default function App() {
     }
   };
 
+  const toLocalYmd = (d: Date) => {
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  const fetchOrdersSummary = async (forceRefresh = false) => {
+    try {
+      const qs = forceRefresh ? '?refresh=1' : '';
+      const res = await fetch(`/api/woocommerce/orders/summary${qs}`, {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      if (res.status === 401) return;
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && data?.summary) {
+        setOrdersSummary(data.summary);
+      }
+    } catch {
+      // Summary is supplementary; main table handles error reporting
+    }
+  };
+
+  const fetchOrdersPage = async (opts: {
+    page?: number;
+    status?: string;
+    search?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    refresh?: boolean;
+  } = {}) => {
+    const targetPage = opts.page ?? ordersPage;
+    const targetStatus = opts.status ?? ordersStatusFilter;
+    const targetSearch = opts.search ?? ordersSearchQuery;
+    const targetFrom = opts.dateFrom ?? ordersDateFrom;
+    const targetTo = opts.dateTo ?? ordersDateTo;
+    const forceRefresh = Boolean(opts.refresh);
+
+    if (ordersAbortRef.current) {
+      ordersAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    ordersAbortRef.current = controller;
+
+    if (forceRefresh) {
+      setIsRefreshingOrders(true);
+    }
+    setIsLoadingOrders(true);
+    setOrdersError(null);
+
+    try {
+      const qs = new URLSearchParams({
+        page: String(targetPage),
+        per_page: '25',
+      });
+      if (targetStatus && targetStatus !== 'all') qs.set('status', targetStatus);
+      if (targetSearch.trim()) qs.set('search', targetSearch.trim());
+      if (targetFrom) qs.set('date_from', targetFrom);
+      if (targetTo) qs.set('date_to', targetTo);
+      if (forceRefresh) qs.set('refresh', '1');
+
+      const res = await fetch(`/api/woocommerce/orders?${qs.toString()}`, {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+        signal: controller.signal,
+      });
+
+      if (res.status === 401) {
+        setIsAuthenticated(false);
+        setIsLoginOpen(true);
+        addToast('error', 'Sesión Expirada', 'Inicia sesión nuevamente para consultar tus ventas.');
+        return;
+      }
+
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && Array.isArray(data.orders)) {
+        setOrders(data.orders);
+        setOrdersPage(data.page || targetPage);
+        setOrdersTotal(typeof data.total === 'number' ? data.total : data.orders.length);
+        setOrdersTotalPages(typeof data.totalPages === 'number' && data.totalPages > 0 ? data.totalPages : 1);
+        if (data.metrics) {
+          setOrdersMetrics(data.metrics);
+        }
+        hasLoadedOrdersOnceRef.current = true;
+      } else {
+        const msg = data?.message || 'No se pudieron obtener los pedidos de tu tienda.';
+        setOrdersError(msg);
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+      setOrdersError(err?.message || 'Error de conexión al consultar ventas.');
+    } finally {
+      if (ordersAbortRef.current === controller) {
+        setIsLoadingOrders(false);
+        setIsRefreshingOrders(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!isAuthenticated || activeTab !== 'finance') return;
+    if (!hasLoadedOrdersOnceRef.current) {
+      fetchOrdersSummary(false);
+      fetchOrdersPage({ page: 1 });
+    }
+  }, [activeTab, isAuthenticated]);
+
+  const handleOrdersStatusChange = (status: string) => {
+    setOrdersStatusFilter(status);
+    fetchOrdersPage({ page: 1, status });
+  };
+
+  const handleOrdersSearchChange = (q: string) => {
+    setOrdersSearchQuery(q);
+    if (ordersSearchDebounceRef.current) clearTimeout(ordersSearchDebounceRef.current);
+    ordersSearchDebounceRef.current = setTimeout(() => {
+      fetchOrdersPage({ page: 1, search: q });
+    }, 360);
+  };
+
+  const handleOrdersDatePresetChange = (preset: FinanceDatePreset) => {
+    setOrdersDatePreset(preset);
+    const now = new Date();
+    let nextFrom = '';
+    let nextTo = '';
+    if (preset === 'today') {
+      const today = toLocalYmd(now);
+      nextFrom = today;
+      nextTo = today;
+    } else if (preset === '7d') {
+      const from = new Date(now);
+      from.setDate(now.getDate() - 6);
+      nextFrom = toLocalYmd(from);
+      nextTo = toLocalYmd(now);
+    } else if (preset === '30d') {
+      const from = new Date(now);
+      from.setDate(now.getDate() - 29);
+      nextFrom = toLocalYmd(from);
+      nextTo = toLocalYmd(now);
+    } else if (preset === 'custom') {
+      nextFrom = ordersDateFrom;
+      nextTo = ordersDateTo;
+      return;
+    }
+    setOrdersDateFrom(nextFrom);
+    setOrdersDateTo(nextTo);
+    fetchOrdersPage({ page: 1, dateFrom: nextFrom, dateTo: nextTo });
+  };
+
+  const handleOrdersDateRangeChange = (from: string, to: string) => {
+    setOrdersDateFrom(from);
+    setOrdersDateTo(to);
+    fetchOrdersPage({ page: 1, dateFrom: from, dateTo: to });
+  };
+
+  const handleOrdersPageChange = (nextPage: number) => {
+    if (nextPage < 1 || nextPage > ordersTotalPages || nextPage === ordersPage) return;
+    fetchOrdersPage({ page: nextPage });
+  };
+
+  const handleOrdersRefresh = () => {
+    fetchOrdersSummary(true);
+    fetchOrdersPage({ page: ordersPage, refresh: true });
+  };
+
+  const handleOrdersResetFilters = () => {
+    if (ordersSearchDebounceRef.current) clearTimeout(ordersSearchDebounceRef.current);
+    setOrdersStatusFilter('all');
+    setOrdersSearchQuery('');
+    setOrdersDatePreset('all');
+    setOrdersDateFrom('');
+    setOrdersDateTo('');
+    fetchOrdersPage({ page: 1, status: 'all', search: '', dateFrom: '', dateTo: '' });
+  };
+
+  const handleExportOrdersCsv = () => {
+    if (orders.length === 0) {
+      addToast('info', 'Sin Ventas', 'No hay ventas visibles para exportar en este momento.');
+      return;
+    }
+    const result = exportOrdersToCsv(orders, currentVendor);
+    addToast(
+      'success',
+      'Reporte Financiero Exportado',
+      `Descargado "${result.filename}" con ${result.count} pedidos de ${currentVendor.storeName}.`
+    );
+  };
+
   // Handle vendor selection / login (respects valid server cache on page 1)
   const handleSelectVendor = async (vendor: DokanVendor) => {
     setIsAuthenticated(true);
@@ -865,7 +1088,25 @@ export default function App() {
     setCurrentPage(1);
     setIsLoginOpen(false);
 
+    // Clear previous vendor finance data so switching stores never leaks prior orders
+    setOrders([]);
+    setOrdersSummary(null);
+    setOrdersError(null);
+    setOrdersPage(1);
+    setOrdersTotalPages(1);
+    setOrdersTotal(0);
+    setOrdersStatusFilter('all');
+    setOrdersSearchQuery('');
+    setOrdersDatePreset('all');
+    setOrdersDateFrom('');
+    setOrdersDateTo('');
+    hasLoadedOrdersOnceRef.current = false;
+
     await fetchProductsPage({ page: 1, search: '', refresh: false, silent: false });
+    if (activeTab === 'finance') {
+      fetchOrdersSummary(true);
+      fetchOrdersPage({ page: 1, status: 'all', search: '', dateFrom: '', dateTo: '', refresh: true });
+    }
   };
 
   // Handle logout
@@ -883,6 +1124,11 @@ export default function App() {
     }
     setIsAuthenticated(false);
     setProducts([]);
+    setOrders([]);
+    setOrdersSummary(null);
+    setOrdersError(null);
+    hasLoadedOrdersOnceRef.current = false;
+    setActiveTab('products');
     setIsLoginOpen(true);
     addToast('info', 'Sesión Cerrada', 'Has cerrado sesión. Ingresa con una cuenta para ver y gestionar productos.');
   };
@@ -998,11 +1244,59 @@ export default function App() {
 
       {isAuthenticated ? (
         <>
-          {/* 2. Dokan Vendor Identification & Store Metrics Bar */}
-          <VendorBar
-            vendor={currentVendor}
-            products={vendorProducts}
-          />
+          {/* Top Workspace Navigation Tabs (Productos / Finanzas) */}
+          <nav
+            aria-label="Secciones de la tienda"
+            className="bg-white border-b border-[#E2E8F0] px-3 sm:px-6 lg:px-8"
+          >
+            <div className="max-w-[2400px] mx-auto flex items-center gap-1 overflow-x-auto scrollbar-none" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'products'}
+                onClick={() => setActiveTab('products')}
+                className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'products'
+                    ? 'border-[#FF5A00] text-[#0F172A]'
+                    : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
+                }`}
+              >
+                <Package className={`w-4 h-4 ${activeTab === 'products' ? 'text-[#FF5A00]' : 'text-[#64748B]'}`} />
+                <span>Productos</span>
+                <span className="text-[11px] font-semibold text-[#64748B] tabular-nums">
+                  ({totalServerProducts > 0 ? totalServerProducts : vendorProducts.length})
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'finance'}
+                onClick={() => setActiveTab('finance')}
+                className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'finance'
+                    ? 'border-[#FF5A00] text-[#0F172A]'
+                    : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
+                }`}
+              >
+                <TrendingUp className={`w-4 h-4 ${activeTab === 'finance' ? 'text-[#FF5A00]' : 'text-[#64748B]'}`} />
+                <span>Finanzas</span>
+                {ordersSummary && (
+                  <span className="text-[11px] font-semibold text-[#64748B] tabular-nums">
+                    ({ordersSummary.totalOrders})
+                  </span>
+                )}
+              </button>
+            </div>
+          </nav>
+
+          {activeTab === 'products' ? (
+            <>
+              {/* 2. Vendor Identification & Store Metrics Bar */}
+              <VendorBar
+                vendor={currentVendor}
+                products={vendorProducts}
+              />
 
           {/* 3. Product Filter & Search Bar */}
           <FilterBar
@@ -1210,6 +1504,35 @@ export default function App() {
             onSync={handleSync}
             onDownloadCsv={handleDownloadCsv}
           />
+            </>
+          ) : (
+            <FinanceView
+              vendor={currentVendor}
+              config={config}
+              orders={orders}
+              summary={ordersSummary}
+              metrics={ordersMetrics}
+              loading={isLoadingOrders}
+              isRefreshing={isRefreshingOrders}
+              error={ordersError}
+              page={ordersPage}
+              totalPages={ordersTotalPages}
+              totalOrders={ordersTotal}
+              statusFilter={ordersStatusFilter}
+              searchQuery={ordersSearchQuery}
+              datePreset={ordersDatePreset}
+              dateFrom={ordersDateFrom}
+              dateTo={ordersDateTo}
+              onStatusChange={handleOrdersStatusChange}
+              onSearchChange={handleOrdersSearchChange}
+              onDatePresetChange={handleOrdersDatePresetChange}
+              onDateRangeChange={handleOrdersDateRangeChange}
+              onPageChange={handleOrdersPageChange}
+              onRefresh={handleOrdersRefresh}
+              onExportCsv={handleExportOrdersCsv}
+              onResetFilters={handleOrdersResetFilters}
+            />
+          )}
         </>
       ) : (
         /* Unauthenticated State: No products are loaded until account is logged in */
@@ -1313,7 +1636,7 @@ export default function App() {
       />
 
       {/* Floating Bulk Action Bar when products are selected */}
-      {isAuthenticated && selectedProductIds.length > 0 && (
+      {isAuthenticated && activeTab === 'products' && selectedProductIds.length > 0 && (
         <div className="fixed bottom-16 sm:bottom-6 left-1/2 -translate-x-1/2 z-40 bg-[#0B0E14] text-white border-2 border-[#FF5A00] shadow-2xl rounded-2xl px-4 py-2.5 flex items-center gap-3 max-w-[95vw] ring-4 ring-[#FF5A00]/20 animate-fade-in">
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-[#10B981] animate-ping"></span>

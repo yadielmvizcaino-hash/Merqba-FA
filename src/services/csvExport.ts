@@ -1,4 +1,4 @@
-import { Product, DokanVendor, StoreConfig } from '../types';
+import { Product, DokanVendor, StoreConfig, StoreOrder } from '../types';
 
 export interface CsvExportResult {
   filename: string;
@@ -6,12 +6,14 @@ export interface CsvExportResult {
 }
 
 /**
- * Escapes a cell value for standard CSV compliance (RFC 4180).
+ * Escapes a cell value for standard CSV compliance (RFC 4180) and prevents CSV formula injection.
  */
 const escapeCsvCell = (value: string | number | boolean | null | undefined): string => {
   if (value === null || value === undefined) return '""';
-  const stringValue = String(value);
-  // If the value contains comma, quotes, or newlines, wrap in quotes and escape internal quotes
+  let stringValue = String(value);
+  if (/^[=+\-@\t\r]/.test(stringValue)) {
+    stringValue = `'${stringValue}`;
+  }
   if (stringValue.includes(',') || stringValue.includes('"') || stringValue.includes('\n') || stringValue.includes('\r')) {
     return `"${stringValue.replace(/"/g, '""')}"`;
   }
@@ -109,3 +111,106 @@ export const exportProductsToCsv = (
     count: products.length,
   };
 };
+
+const ORDER_STATUS_LABELS: Record<string, string> = {
+  completed: 'Completado',
+  processing: 'Procesando',
+  pending: 'Pendiente de pago',
+  'on-hold': 'En espera',
+  cancelled: 'Cancelado',
+  refunded: 'Reembolsado',
+  failed: 'Fallido',
+};
+
+export const exportOrdersToCsv = (
+  orders: StoreOrder[],
+  vendor: DokanVendor
+): CsvExportResult => {
+  const headers = [
+    '# Pedido',
+    'ID Interno',
+    'Fecha de Creación',
+    'Fecha de Pago',
+    'Estado',
+    'Cliente',
+    'Correo Cliente',
+    'Método de Pago',
+    'Cantidad de Artículos',
+    'Productos',
+    'Subtotal',
+    'Envío',
+    'Descuentos',
+    'Impuestos',
+    'Reembolso',
+    'Total Pedido',
+    'Ganancia Neta Tienda',
+    'Moneda',
+    'Tienda',
+  ];
+
+  const formatDate = (iso?: string) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    return d.toLocaleString('es-ES', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+
+  const rows = orders.map((o) => [
+    escapeCsvCell(`#${o.number}`),
+    escapeCsvCell(o.id),
+    escapeCsvCell(formatDate(o.dateCreated)),
+    escapeCsvCell(formatDate(o.datePaid)),
+    escapeCsvCell(ORDER_STATUS_LABELS[o.status] || o.status),
+    escapeCsvCell(o.customerName),
+    escapeCsvCell(o.customerEmail),
+    escapeCsvCell(o.paymentMethodTitle),
+    escapeCsvCell(o.itemsCount),
+    escapeCsvCell(o.lineItems.map((li) => `${li.quantity}x ${li.name}`).join(' | ')),
+    escapeCsvCell(o.subtotal.toFixed(2)),
+    escapeCsvCell(o.shippingTotal.toFixed(2)),
+    escapeCsvCell(o.discountTotal.toFixed(2)),
+    escapeCsvCell(o.taxTotal.toFixed(2)),
+    escapeCsvCell(o.refundTotal.toFixed(2)),
+    escapeCsvCell(o.total.toFixed(2)),
+    escapeCsvCell(o.vendorEarning.toFixed(2)),
+    escapeCsvCell(o.currency),
+    escapeCsvCell(vendor.storeName),
+  ]);
+
+  const csvContent = [headers.map((h) => `"${h}"`).join(','), ...rows.map((r) => r.join(','))].join('\r\n');
+  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+
+  const storeSlug = vendor.storeName
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+
+  const now = new Date();
+  const dateStamp = now.toISOString().slice(0, 10);
+  const timeStamp = now.toTimeString().slice(0, 5).replace(':', '');
+  const filename = `merqba_finanzas_${storeSlug}_${dateStamp}_${timeStamp}.csv`;
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', filename);
+  link.style.visibility = 'hidden';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+
+  return {
+    filename,
+    count: orders.length,
+  };
+};
+
