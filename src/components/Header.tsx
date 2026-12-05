@@ -16,6 +16,7 @@ interface HeaderProps {
   lastSyncTime: string;
   isOnline?: boolean;
   isAuthenticated?: boolean;
+  activeTab?: 'products' | 'finance';
   onLogout?: () => void;
 }
 
@@ -33,6 +34,7 @@ export const Header: React.FC<HeaderProps> = ({
   lastSyncTime,
   isOnline = true,
   isAuthenticated = false,
+  activeTab = 'products',
 }) => {
   return (
     <header className="sticky top-0 z-40 bg-[#0B0E14] border-b border-[#1F2633] shadow-md">
@@ -147,7 +149,11 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={onSync}
             disabled={isSyncing}
             className="flex items-center gap-1.5 px-3 py-2 border border-[#273142] bg-[#121620] hover:bg-[#1C222E] active:bg-[#252E3D] text-slate-100 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer shadow-xs disabled:opacity-60 h-10 shrink-0"
-            title="Sincronizar catálogo con Merqba"
+            title={
+              activeTab === 'finance'
+                ? 'Sincronizar estadísticas y ventas de tu tienda'
+                : 'Sincronizar catálogo con Merqba'
+            }
           >
             <RefreshCw className={`w-4 h-4 text-[#FFA000] ${isSyncing ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">Sincronizar</span>

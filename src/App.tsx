@@ -786,8 +786,13 @@ export default function App() {
     }
   };
 
-  // Manual sync button handler (explicit refresh=1 protected by single-flight)
-  const handleSync = async (silent = false) => {
+  // Manual sync button handler: syncs statistics & orders on Finance tab, or catalog on Products tab
+  const handleSync = async (silentArg: boolean | unknown = false) => {
+    const silent = silentArg === true;
+    if (activeTab === 'finance') {
+      await handleOrdersRefresh(silent);
+      return;
+    }
     await fetchProductsPage({ page: currentPage, search: searchQuery, refresh: true, silent });
   };
 
@@ -973,15 +978,19 @@ export default function App() {
           setOrdersMetrics(data.metrics);
         }
         hasLoadedOrdersOnceRef.current = true;
+        return true;
       } else {
         const msg = data?.message || 'No se pudieron obtener los pedidos de tu tienda.';
         setOrdersError(msg);
+        return false;
       }
     } catch (err: any) {
-      if (err?.name === 'AbortError') return;
+      if (err?.name === 'AbortError') return false;
       setOrdersError(err?.message || 'Error de conexión al consultar ventas.');
+      return false;
     } finally {
       if (ordersAbortRef.current === controller) {
+        setLastSyncTime(new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
         setIsLoadingOrders(false);
         setIsRefreshingOrders(false);
       }
@@ -1049,9 +1058,20 @@ export default function App() {
     fetchOrdersPage({ page: nextPage });
   };
 
-  const handleOrdersRefresh = () => {
-    fetchOrdersSummary(true);
-    fetchOrdersPage({ page: ordersPage, refresh: true });
+  const handleOrdersRefresh = async (silentArg: boolean | unknown = false) => {
+    const silent = silentArg === true;
+    if (isRefreshingOrders) return;
+    const [, ordersOk] = await Promise.all([
+      fetchOrdersSummary(true),
+      fetchOrdersPage({ page: ordersPage, refresh: true }),
+    ]);
+    if (!silent && ordersOk) {
+      addToast(
+        'success',
+        'Estadísticas Sincronizadas',
+        `Se actualizaron los pedidos y métricas financieras de ${currentVendor.storeName}.`
+      );
+    }
   };
 
   const handleOrdersResetFilters = () => {
@@ -1229,9 +1249,9 @@ export default function App() {
         currentVendor={currentVendor}
         config={config}
         pendingChangesCount={pendingChangesCount}
-        isSyncing={isSyncing}
+        isSyncing={activeTab === 'finance' ? isRefreshingOrders : isSyncing}
         isDispatchingWebhook={isDispatchingWebhook}
-        onSync={handleSync}
+        onSync={() => handleSync(false)}
         onApplyChanges={handleApplyChanges}
         onOpenVendorLogin={() => setIsLoginOpen(true)}
         onOpenStoreConfig={() => setIsConfigOpen(true)}
@@ -1239,6 +1259,7 @@ export default function App() {
         lastSyncTime={lastSyncTime}
         isOnline={isOnline}
         isAuthenticated={isAuthenticated}
+        activeTab={activeTab}
         onLogout={handleLogout}
       />
 
