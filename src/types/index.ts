@@ -121,3 +121,16 @@ export interface OrdersSummary {
   failed: number;
 }
 
+export interface DeliveryDriver {
+  id: string;
+  name: string;
+  phone?: string;
+  email?: string;
+  vehicle?: string;
+  plate?: string;
+  zone?: string;
+  active: boolean;
+  assignedToStore: boolean;
+  assignedStoresCount: number;
+  createdAt?: string;
+}

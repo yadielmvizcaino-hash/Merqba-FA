@@ -16,7 +16,7 @@ interface HeaderProps {
   lastSyncTime: string;
   isOnline?: boolean;
   isAuthenticated?: boolean;
-  activeTab?: 'products' | 'finance';
+  activeTab?: 'products' | 'finance' | 'drivers';
   onLogout?: () => void;
 }
 
@@ -152,7 +152,9 @@ export const Header: React.FC<HeaderProps> = ({
             title={
               activeTab === 'finance'
                 ? 'Sincronizar estadísticas y ventas de tu tienda'
-                : 'Sincronizar catálogo con Merqba'
+                : activeTab === 'drivers'
+                  ? 'Sincronizar lista de repartidores'
+                  : 'Sincronizar catálogo con Merqba'
             }
           >
             <RefreshCw className={`w-4 h-4 text-[#FFA000] ${isSyncing ? 'animate-spin' : ''}`} />

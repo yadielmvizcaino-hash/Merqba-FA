@@ -33,6 +33,7 @@ import {
   ORDERS_FRESH_TTL_MS,
 } from './server/cache';
 import { recordOperationMetric, getDiagnosticsSummary, sanitizeLogMessage } from './server/logger';
+import { getSupabaseConfig, listDriversForVendor, assignDriverToVendor } from './server/supabaseDrivers';
 
 dotenv.config();
 
@@ -1894,6 +1895,370 @@ app.get('/api/woocommerce/orders/summary', async (req, res) => {
     });
   }
 });
+
+function verifyMutationOrigin(req: express.Request): boolean {
+  if (req.headers['x-session-token'] || req.headers['x-requested-with'] || req.headers['authorization']) {
+    return true;
+  }
+  const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+  const originHeader = String(req.headers.origin || req.headers.referer || '').trim();
+  if (!originHeader || !expectedHost) return false;
+  try {
+    const parsed = new URL(originHeader);
+    return parsed.host.toLowerCase() === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
+const ALLOWED_ORDER_STATUSES = new Set(['completed', 'processing', 'on-hold', 'cancelled', 'pending']);
+
+// 2e. Complete / Update Vendor Order Status (ownership-verified via authenticated vendor session)
+app.put('/api/woocommerce/orders/:id/status', async (req, res) => {
+  const start = performance.now();
+  const session = getSessionFromRequest(req);
+  if (!session) {
+    return res.status(401).json({
+      success: false,
+      authRequired: true,
+      message: 'Acceso no autorizado. Inicia sesión para modificar pedidos.',
+    });
+  }
+
+  if (!verifyMutationOrigin(req)) {
+    return res.status(403).json({
+      success: false,
+      message: 'Origen de solicitud no permitido.',
+    });
+  }
+
+  const orderId = parseInt(String(req.params.id || ''), 10);
+  if (isNaN(orderId) || orderId <= 0) {
+    return res.status(400).json({ success: false, message: 'ID de pedido inválido.' });
+  }
+
+  const rawStatus = String(req.body?.status || 'completed').trim().toLowerCase().replace(/^wc-/, '');
+  if (!ALLOWED_ORDER_STATUSES.has(rawStatus)) {
+    return res.status(400).json({ success: false, message: 'Estado de pedido no permitido.' });
+  }
+
+  let externalRequests = 0;
+  let externalDurationMs = 0;
+
+  try {
+    let vendorHeaders = await getVendorSessionHeaders(session, false);
+    if (!vendorHeaders) {
+      vendorHeaders = await getVendorSessionHeaders(session, true);
+    }
+    if (!vendorHeaders) {
+      return res.status(401).json({
+        success: false,
+        authRequired: true,
+        message: 'Tu sesión en la tienda expiró. Inicia sesión nuevamente.',
+      });
+    }
+
+    const fetchOrderFromDokan = async (hdrs: Record<string, string>) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 10000);
+      const t0 = performance.now();
+      externalRequests++;
+      try {
+        const r = await fetch(`${WC_STORE_URL}/wp-json/dokan/v1/orders/${orderId}`, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'MerqbaFA/2.0',
+            Cookie: hdrs.Cookie,
+            'X-WP-Nonce': hdrs['X-WP-Nonce'],
+          },
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        externalDurationMs += Math.round(performance.now() - t0);
+        return r;
+      } catch (err) {
+        clearTimeout(timer);
+        externalDurationMs += Math.round(performance.now() - t0);
+        throw err;
+      }
+    };
+
+    let ownRes = await fetchOrderFromDokan(vendorHeaders);
+    if (ownRes.status === 401 || ownRes.status === 403) {
+      const refreshed = await getVendorSessionHeaders(session, true);
+      if (refreshed) {
+        vendorHeaders = refreshed;
+        ownRes = await fetchOrderFromDokan(refreshed);
+      }
+    }
+
+    if (ownRes.status === 404) {
+      return res.status(404).json({ success: false, message: 'Pedido no encontrado en tu tienda.' });
+    }
+    if (ownRes.status === 401 || ownRes.status === 403) {
+      return res.status(ownRes.status).json({
+        success: false,
+        authRequired: ownRes.status === 401,
+        message: 'No tienes permiso para acceder a este pedido.',
+      });
+    }
+    if (!ownRes.ok) {
+      throw new Error(`HTTP ${ownRes.status} verificando propiedad del pedido.`);
+    }
+
+    const existingOrder = await ownRes.json().catch(() => null);
+    if (existingOrder?.seller_id && Number(existingOrder.seller_id) !== session.vendorId) {
+      return res.status(403).json({
+        success: false,
+        message: 'Este pedido pertenece a otra tienda.',
+      });
+    }
+
+    const putOrderStatusToDokan = async (hdrs: Record<string, string>, statusPayload: string) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12000);
+      const t0 = performance.now();
+      externalRequests++;
+      try {
+        const r = await fetch(`${WC_STORE_URL}/wp-json/dokan/v1/orders/${orderId}`, {
+          method: 'PUT',
+          headers: hdrs,
+          body: JSON.stringify({ status: statusPayload }),
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        externalDurationMs += Math.round(performance.now() - t0);
+        return r;
+      } catch (err) {
+        clearTimeout(timer);
+        externalDurationMs += Math.round(performance.now() - t0);
+        throw err;
+      }
+    };
+
+    let updateRes = await putOrderStatusToDokan(vendorHeaders, `wc-${rawStatus}`);
+    if (updateRes.status === 400) {
+      const errTxt = await updateRes.text().catch(() => '');
+      if (errTxt.includes('rest_invalid_param')) {
+        updateRes = await putOrderStatusToDokan(vendorHeaders, rawStatus);
+      } else {
+        throw Object.assign(new Error(sanitizeLogMessage(errTxt).slice(0, 140) || 'Solicitud rechazada'), {
+          httpStatus: 400,
+        });
+      }
+    }
+
+    if (updateRes.status === 401 || updateRes.status === 403) {
+      const refreshed = await getVendorSessionHeaders(session, true);
+      if (refreshed) {
+        vendorHeaders = refreshed;
+        updateRes = await putOrderStatusToDokan(refreshed, `wc-${rawStatus}`);
+      }
+    }
+
+    // Verified ownership fallback via WC Admin API ONLY if Dokan order status permission is restricted
+    let updatedJson: any = null;
+    if (!updateRes.ok && (updateRes.status === 403 || updateRes.status === 401)) {
+      const adminHeaders = getWcAdminHeaders();
+      if (adminHeaders) {
+        const ctrlWc = new AbortController();
+        const timerWc = setTimeout(() => ctrlWc.abort(), 12000);
+        const tWc = performance.now();
+        externalRequests++;
+        try {
+          const wcRes = await fetch(buildWcApiUrl(`/wp-json/wc/v3/orders/${orderId}`), {
+            method: 'PUT',
+            headers: adminHeaders,
+            body: JSON.stringify({ status: rawStatus }),
+            signal: ctrlWc.signal,
+          });
+          clearTimeout(timerWc);
+          externalDurationMs += Math.round(performance.now() - tWc);
+          if (wcRes.ok) {
+            updatedJson = await wcRes.json().catch(() => null);
+          }
+        } catch {
+          clearTimeout(timerWc);
+          externalDurationMs += Math.round(performance.now() - tWc);
+        }
+      }
+    }
+
+    if (!updatedJson) {
+      if (!updateRes.ok) {
+        const errBody = await updateRes.text().catch(() => '');
+        const httpCode = updateRes.status === 401 || updateRes.status === 403 ? updateRes.status : 502;
+        return res.status(httpCode).json({
+          success: false,
+          authRequired: httpCode === 401,
+          message:
+            httpCode === 403
+              ? 'Tu cuenta de tienda no tiene permiso en Merqba para cambiar el estado del pedido.'
+              : 'No se pudo actualizar el estado del pedido.',
+          errorDetail: sanitizeLogMessage(errBody).slice(0, 140),
+        });
+      }
+      updatedJson = await updateRes.json().catch(() => null);
+    }
+
+    invalidateVendorOrderCache(session.vendorId);
+
+    const normalizedOrder = mapRawOrder(
+      updatedJson && typeof updatedJson === 'object'
+        ? { ...existingOrder, ...updatedJson, status: updatedJson.status || rawStatus }
+        : { ...existingOrder, status: rawStatus },
+      session.vendorId
+    );
+
+    recordOperationMetric({
+      endpoint: '/api/woocommerce/orders/:id/status',
+      opType: 'order_status_update',
+      vendorId: session.vendorId,
+      durationMs: Math.round(performance.now() - start),
+      externalRequests,
+      externalDurationMs,
+      productsCount: 1,
+      httpStatus: 200,
+      cacheStatus: 'bypass',
+    });
+
+    return res.json({
+      success: true,
+      order: normalizedOrder,
+      message: `Pedido #${normalizedOrder.number} marcado como ${rawStatus === 'completed' ? 'Completado' : rawStatus}.`,
+    });
+  } catch (err: any) {
+    const status = err?.httpStatus || 502;
+    recordOperationMetric({
+      endpoint: '/api/woocommerce/orders/:id/status',
+      opType: 'order_status_update',
+      vendorId: session.vendorId,
+      durationMs: Math.round(performance.now() - start),
+      externalRequests,
+      externalDurationMs,
+      productsCount: 0,
+      httpStatus: status,
+      cacheStatus: 'n/a',
+      error: err?.message,
+    });
+    return res.status(status).json({
+      success: false,
+      message: err?.message || 'No se pudo completar el pedido.',
+    });
+  }
+});
+
+// 2f. Registered Delivery Drivers (Repartidores) via Server-Side Supabase Proxy
+app.get('/api/repartidores', async (req, res) => {
+  const start = performance.now();
+  const session = getSessionFromRequest(req);
+  if (!session) {
+    return res.status(401).json({
+      success: false,
+      authRequired: true,
+      message: 'Acceso no autorizado. Inicia sesión para gestionar repartidores.',
+    });
+  }
+
+  try {
+    const cfg = getSupabaseConfig();
+    if (!cfg.configured) {
+      return res.json({
+        success: true,
+        configured: false,
+        missingEnv: cfg.missing,
+        drivers: [],
+        vendorId: session.vendorId,
+      });
+    }
+
+    const result = await listDriversForVendor(session.vendorId);
+    recordOperationMetric({
+      endpoint: '/api/repartidores',
+      opType: 'drivers_list',
+      vendorId: session.vendorId,
+      durationMs: Math.round(performance.now() - start),
+      externalRequests: 1,
+      externalDurationMs: Math.round(performance.now() - start),
+      productsCount: result.drivers.length,
+      httpStatus: 200,
+      cacheStatus: 'bypass',
+    });
+
+    return res.json({
+      success: true,
+      configured: true,
+      drivers: result.drivers,
+      storeColumnDetected: Boolean(result.storeColumn),
+      vendorId: session.vendorId,
+    });
+  } catch (err: any) {
+    const status = err?.httpStatus || 502;
+    return res.status(status).json({
+      success: false,
+      configured: true,
+      message: err?.message || 'No se pudo cargar la lista de repartidores desde Supabase.',
+    });
+  }
+});
+
+app.put('/api/repartidores/:id/assign', async (req, res) => {
+  const start = performance.now();
+  const session = getSessionFromRequest(req);
+  if (!session) {
+    return res.status(401).json({
+      success: false,
+      authRequired: true,
+      message: 'Acceso no autorizado. Inicia sesión para asignar repartidores.',
+    });
+  }
+
+  if (!verifyMutationOrigin(req)) {
+    return res.status(403).json({
+      success: false,
+      message: 'Origen de solicitud no permitido.',
+    });
+  }
+
+  if (typeof req.body?.assigned !== 'boolean') {
+    return res.status(400).json({
+      success: false,
+      message: 'Debes indicar si el repartidor queda asignado o no.',
+    });
+  }
+
+  try {
+    const driver = await assignDriverToVendor(String(req.params.id || ''), session.vendorId, req.body.assigned);
+    recordOperationMetric({
+      endpoint: '/api/repartidores/:id/assign',
+      opType: 'driver_assign',
+      vendorId: session.vendorId,
+      durationMs: Math.round(performance.now() - start),
+      externalRequests: 2,
+      externalDurationMs: Math.round(performance.now() - start),
+      productsCount: 1,
+      httpStatus: 200,
+      cacheStatus: 'n/a',
+    });
+
+    return res.json({
+      success: true,
+      driver,
+      vendorId: session.vendorId,
+      message: req.body.assigned
+        ? `${driver.name} asignado a tu tienda (#${session.vendorId}).`
+        : `${driver.name} desvinculado de tu tienda (#${session.vendorId}).`,
+    });
+  } catch (err: any) {
+    const status = err?.httpStatus || 502;
+    return res.status(status).json({
+      success: false,
+      message: err?.message || 'No se pudo actualizar la asignación del repartidor en Supabase.',
+    });
+  }
+});
+
 
 // 2b. Dedicated Vendor Categories Endpoint (cached)
 app.get('/api/woocommerce/categories', async (req, res) => {

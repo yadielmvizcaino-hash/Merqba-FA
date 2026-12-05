@@ -66,6 +66,8 @@ interface FinanceViewProps {
   onRefresh: () => void;
   onExportCsv: () => void;
   onResetFilters: () => void;
+  completingOrderId: number | null;
+  onCompleteOrder: (order: StoreOrder) => void;
 }
 
 interface StatusMeta {
@@ -192,8 +194,19 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   onRefresh,
   onExportCsv,
   onResetFilters,
+  completingOrderId,
+  onCompleteOrder,
 }) => {
   const [selectedOrder, setSelectedOrder] = useState<StoreOrder | null>(null);
+
+  const activeSelectedOrder = selectedOrder
+    ? orders.find((o) => o.id === selectedOrder.id) || selectedOrder
+    : null;
+
+  const canCompleteOrder = (status: string): boolean => {
+    const clean = String(status || '').toLowerCase().replace(/^wc-/, '');
+    return clean !== 'completed' && clean !== 'cancelled' && clean !== 'refunded';
+  };
 
   useEffect(() => {
     if (!selectedOrder) return;
@@ -551,7 +564,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   <th className="py-3 px-4">Estado</th>
                   <th className="py-3 px-4 text-right">Total</th>
                   <th className="py-3 px-4 text-right">Ganancia Tienda</th>
-                  <th className="py-3 px-4 text-right">Detalle</th>
+                  <th className="py-3 px-4 text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F1F5F9] text-sm">
@@ -609,17 +622,38 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                         {formatCurrency(order.vendorEarning, displayCurrencySymbol, order.currency)}
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedOrder(order);
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#475569] group-hover:text-[#EA580C] bg-[#F8FAFC] group-hover:bg-white border border-[#E2E8F0] group-hover:border-[#FED7AA] rounded-lg transition-colors cursor-pointer"
-                        >
-                          <span>Ver</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {canCompleteOrder(order.status) && (
+                            <button
+                              type="button"
+                              disabled={completingOrderId === order.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onCompleteOrder(order);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                              title={`Marcar pedido #${order.number} como completado`}
+                            >
+                              {completingOrderId === order.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="w-3 h-3" />
+                              )}
+                              <span>Completar</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedOrder(order);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#475569] group-hover:text-[#EA580C] bg-[#F8FAFC] group-hover:bg-white border border-[#E2E8F0] group-hover:border-[#FED7AA] rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <span>Ver</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -633,11 +667,19 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             {orders.map((order) => {
               const statusMeta = getStatusMeta(order.status);
               const StatusIcon = statusMeta.icon;
+              const completable = canCompleteOrder(order.status);
               return (
-                <button
+                <div
                   key={order.id}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setSelectedOrder(order)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedOrder(order);
+                    }
+                  }}
                   className="w-full text-left p-4 hover:bg-[#FFF7ED]/40 transition-colors cursor-pointer space-y-2.5"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -658,9 +700,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                     {order.itemsCount === 1 ? 'artículo' : 'artículos'}
                   </div>
 
-                  <div className="flex items-center justify-between pt-1 text-xs">
+                  <div className="flex items-center justify-between pt-1 text-xs gap-2">
                     <span className="text-[#64748B] truncate">{order.paymentMethodTitle}</span>
-                    <div className="flex items-center gap-3 tabular-nums shrink-0">
+                    <div className="flex items-center gap-2.5 tabular-nums shrink-0">
                       <span className="font-bold text-[#0F172A]">
                         Total: {formatCurrency(order.total, displayCurrencySymbol, order.currency)}
                       </span>
@@ -669,7 +711,28 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                       </span>
                     </div>
                   </div>
-                </button>
+
+                  {completable && (
+                    <div className="pt-1 flex justify-end">
+                      <button
+                        type="button"
+                        disabled={completingOrderId === order.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCompleteOrder(order);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                      >
+                        {completingOrderId === order.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>Completar pedido</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -747,7 +810,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
       )}
 
       {/* Order Detail Slide-Over Drawer */}
-      {selectedOrder && (
+      {activeSelectedOrder && (
         <div
           className="fixed inset-0 z-50 flex justify-end bg-[#0F172A]/50 backdrop-blur-[1px]"
           onClick={() => setSelectedOrder(null)}
@@ -764,10 +827,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               <div>
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <h3 id="order-detail-title" className="text-base font-extrabold text-[#0F172A] tabular-nums">
-                    Pedido #{selectedOrder.number}
+                    Pedido #{activeSelectedOrder.number}
                   </h3>
                   {(() => {
-                    const meta = getStatusMeta(selectedOrder.status);
+                    const meta = getStatusMeta(activeSelectedOrder.status);
                     const Icon = meta.icon;
                     return (
                       <span
@@ -780,7 +843,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                   })()}
                 </div>
                 <p className="text-xs text-[#64748B] mt-0.5 tabular-nums">
-                  Creado: {formatOrderDateTime(selectedOrder.dateCreated)}
+                  Creado: {formatOrderDateTime(activeSelectedOrder.dateCreated)}
                 </p>
               </div>
               <button
@@ -805,35 +868,35 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 <div className="space-y-1.5 text-xs sm:text-sm tabular-nums">
                   <div className="flex items-center justify-between text-[#475569]">
                     <span>Subtotal de artículos</span>
-                    <span>{formatCurrency(selectedOrder.subtotal, displayCurrencySymbol, selectedOrder.currency)}</span>
+                    <span>{formatCurrency(activeSelectedOrder.subtotal, displayCurrencySymbol, activeSelectedOrder.currency)}</span>
                   </div>
                   <div className="flex items-center justify-between text-[#475569]">
                     <span>Envío</span>
-                    <span>{formatCurrency(selectedOrder.shippingTotal, displayCurrencySymbol, selectedOrder.currency)}</span>
+                    <span>{formatCurrency(activeSelectedOrder.shippingTotal, displayCurrencySymbol, activeSelectedOrder.currency)}</span>
                   </div>
-                  {selectedOrder.discountTotal > 0 && (
+                  {activeSelectedOrder.discountTotal > 0 && (
                     <div className="flex items-center justify-between text-[#15803D]">
                       <span>Descuentos</span>
-                      <span>-{formatCurrency(selectedOrder.discountTotal, displayCurrencySymbol, selectedOrder.currency)}</span>
+                      <span>-{formatCurrency(activeSelectedOrder.discountTotal, displayCurrencySymbol, activeSelectedOrder.currency)}</span>
                     </div>
                   )}
                   <div className="flex items-center justify-between text-[#475569]">
                     <span>Impuestos</span>
-                    <span>{formatCurrency(selectedOrder.taxTotal, displayCurrencySymbol, selectedOrder.currency)}</span>
+                    <span>{formatCurrency(activeSelectedOrder.taxTotal, displayCurrencySymbol, activeSelectedOrder.currency)}</span>
                   </div>
-                  {selectedOrder.refundTotal > 0 && (
+                  {activeSelectedOrder.refundTotal > 0 && (
                     <div className="flex items-center justify-between text-[#6D28D9]">
                       <span>Reembolsos</span>
-                      <span>-{formatCurrency(selectedOrder.refundTotal, displayCurrencySymbol, selectedOrder.currency)}</span>
+                      <span>-{formatCurrency(activeSelectedOrder.refundTotal, displayCurrencySymbol, activeSelectedOrder.currency)}</span>
                     </div>
                   )}
                   <div className="pt-2 mt-2 border-t border-[#E2E8F0] flex items-center justify-between font-bold text-[#0F172A]">
                     <span>Total del pedido</span>
-                    <span>{formatCurrency(selectedOrder.total, displayCurrencySymbol, selectedOrder.currency)}</span>
+                    <span>{formatCurrency(activeSelectedOrder.total, displayCurrencySymbol, activeSelectedOrder.currency)}</span>
                   </div>
                   <div className="flex items-center justify-between font-bold text-[#15803D]">
                     <span>Ganancia neta de {vendor.storeName}</span>
-                    <span>{formatCurrency(selectedOrder.vendorEarning, displayCurrencySymbol, selectedOrder.currency)}</span>
+                    <span>{formatCurrency(activeSelectedOrder.vendorEarning, displayCurrencySymbol, activeSelectedOrder.currency)}</span>
                   </div>
                 </div>
               </section>
@@ -847,45 +910,45 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 <div className="space-y-2 text-xs sm:text-sm text-[#334155]">
                   <div className="flex items-center gap-2">
                     <User className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                    <span className="font-semibold text-[#0F172A]">{selectedOrder.customerName}</span>
+                    <span className="font-semibold text-[#0F172A]">{activeSelectedOrder.customerName}</span>
                   </div>
-                  {selectedOrder.customerEmail && (
+                  {activeSelectedOrder.customerEmail && (
                     <div className="flex items-center gap-2">
                       <Mail className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                      <span className="break-all">{selectedOrder.customerEmail}</span>
+                      <span className="break-all">{activeSelectedOrder.customerEmail}</span>
                     </div>
                   )}
-                  {selectedOrder.customerPhone && (
+                  {activeSelectedOrder.customerPhone && (
                     <div className="flex items-center gap-2 tabular-nums">
                       <Phone className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                      <span>{selectedOrder.customerPhone}</span>
+                      <span>{activeSelectedOrder.customerPhone}</span>
                     </div>
                   )}
-                  {selectedOrder.shippingAddress && (
+                  {activeSelectedOrder.shippingAddress && (
                     <div className="flex items-start gap-2">
                       <MapPin className="w-3.5 h-3.5 text-[#64748B] shrink-0 mt-0.5" />
-                      <span>{selectedOrder.shippingAddress}</span>
+                      <span>{activeSelectedOrder.shippingAddress}</span>
                     </div>
                   )}
                   <div className="flex items-center gap-2">
                     <CreditCard className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
                     <span>
-                      {selectedOrder.paymentMethodTitle}
-                      {selectedOrder.datePaid ? ` · Pagado el ${formatOrderDateTime(selectedOrder.datePaid)}` : ''}
+                      {activeSelectedOrder.paymentMethodTitle}
+                      {activeSelectedOrder.datePaid ? ` · Pagado el ${formatOrderDateTime(activeSelectedOrder.datePaid)}` : ''}
                     </span>
                   </div>
-                  {selectedOrder.dateCompleted && (
+                  {activeSelectedOrder.dateCompleted && (
                     <div className="flex items-center gap-2 text-[#15803D]">
                       <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>Completado el {formatOrderDateTime(selectedOrder.dateCompleted)}</span>
+                      <span>Completado el {formatOrderDateTime(activeSelectedOrder.dateCompleted)}</span>
                     </div>
                   )}
                 </div>
 
-                {selectedOrder.customerNote && (
+                {activeSelectedOrder.customerNote && (
                   <div className="mt-2 pt-2.5 border-t border-[#F1F5F9] text-xs text-[#475569]">
                     <span className="font-semibold text-[#0F172A]">Nota del cliente: </span>
-                    {selectedOrder.customerNote}
+                    {activeSelectedOrder.customerNote}
                   </div>
                 )}
               </section>
@@ -895,12 +958,12 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 <div className="px-4 py-3 bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-between">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-[#64748B] flex items-center gap-1.5">
                     <Package className="w-3.5 h-3.5 text-[#FF5A00]" />
-                    <span>Artículos vendidos ({selectedOrder.itemsCount})</span>
+                    <span>Artículos vendidos ({activeSelectedOrder.itemsCount})</span>
                   </h4>
                 </div>
                 <div className="divide-y divide-[#F1F5F9]">
-                  {selectedOrder.lineItems.length > 0 ? (
-                    selectedOrder.lineItems.map((item, idx) => (
+                  {activeSelectedOrder.lineItems.length > 0 ? (
+                    activeSelectedOrder.lineItems.map((item, idx) => (
                       <div key={`${item.id}-${idx}`} className="px-4 py-3 flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <div className="text-xs sm:text-sm font-semibold text-[#0F172A] break-words">
@@ -908,12 +971,12 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                           </div>
                           <div className="text-xs text-[#64748B] mt-0.5 tabular-nums">
                             Cantidad: {item.quantity} · Unitario:{' '}
-                            {formatCurrency(item.price, displayCurrencySymbol, selectedOrder.currency)}
+                            {formatCurrency(item.price, displayCurrencySymbol, activeSelectedOrder.currency)}
                             {item.sku ? ` · SKU: ${item.sku}` : ''}
                           </div>
                         </div>
                         <div className="text-xs sm:text-sm font-bold text-[#0F172A] tabular-nums shrink-0">
-                          {formatCurrency(item.total, displayCurrencySymbol, selectedOrder.currency)}
+                          {formatCurrency(item.total, displayCurrencySymbol, activeSelectedOrder.currency)}
                         </div>
                       </div>
                     ))
@@ -925,6 +988,27 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 </div>
               </section>
             </div>
+
+            {/* Drawer Footer Action */}
+            {canCompleteOrder(activeSelectedOrder.status) && (
+              <div className="px-5 py-3.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={completingOrderId === activeSelectedOrder.id}
+                  onClick={() => onCompleteOrder(activeSelectedOrder)}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#16A34A] hover:bg-[#15803D] text-white text-xs sm:text-sm font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                >
+                  {completingOrderId === activeSelectedOrder.id ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  <span>
+                    {completingOrderId === activeSelectedOrder.id ? 'Completando pedido...' : 'Marcar como completado'}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

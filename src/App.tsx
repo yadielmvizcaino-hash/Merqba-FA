@@ -17,7 +17,7 @@ import {
   resetAllData,
 } from './services/storage';
 import { dispatchProductsWebhook, enqueueIncrementalWebhook } from './services/webhook';
-import { Product, DokanVendor, StoreConfig, StatusFilter, SortOption, WebhookLog, StoreOrder, OrdersSummary } from './types';
+import { Product, DokanVendor, StoreConfig, StatusFilter, SortOption, WebhookLog, StoreOrder, OrdersSummary, DeliveryDriver } from './types';
 import { Header } from './components/Header';
 import { VendorBar } from './components/VendorBar';
 import { FilterBar } from './components/FilterBar';
@@ -33,6 +33,7 @@ import { ToastContainer, ToastMessage } from './components/Toast';
 import { BottomMobileBar } from './components/BottomMobileBar';
 import { GuidedTour } from './components/GuidedTour';
 import { FinanceView, FinanceDatePreset, OrderPageMetrics } from './components/FinanceView';
+import { DriversView } from './components/DriversView';
 import { exportProductsToCsv, exportOrdersToCsv } from './services/csvExport';
 import {
   Download,
@@ -54,6 +55,7 @@ import {
   ChevronRight,
   Package,
   TrendingUp,
+  Truck,
 } from 'lucide-react';
 
 export default function App() {
@@ -114,8 +116,8 @@ export default function App() {
   const [isDeletingProduct, setIsDeletingProduct] = useState(false);
   const [isTourOpen, setIsTourOpen] = useState(false);
 
-  // Workspace navigation tab ('products' | 'finance')
-  const [activeTab, setActiveTab] = useState<'products' | 'finance'>('products');
+  // Workspace navigation tab ('products' | 'finance' | 'drivers')
+  const [activeTab, setActiveTab] = useState<'products' | 'finance' | 'drivers'>('products');
 
   // Finance / Store sales state
   const [orders, setOrders] = useState<StoreOrder[]>([]);
@@ -141,6 +143,16 @@ export default function App() {
   const [isLoadingOrders, setIsLoadingOrders] = useState<boolean>(false);
   const [isRefreshingOrders, setIsRefreshingOrders] = useState<boolean>(false);
   const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [completingOrderId, setCompletingOrderId] = useState<number | null>(null);
+
+  // Delivery drivers (Supabase integration) state
+  const [drivers, setDrivers] = useState<DeliveryDriver[]>([]);
+  const [driversConfigured, setDriversConfigured] = useState<boolean>(true);
+  const [driversMissingEnv, setDriversMissingEnv] = useState<string[]>([]);
+  const [isLoadingDrivers, setIsLoadingDrivers] = useState<boolean>(false);
+  const [isRefreshingDrivers, setIsRefreshingDrivers] = useState<boolean>(false);
+  const [driversError, setDriversError] = useState<string | null>(null);
+  const [savingDriverId, setSavingDriverId] = useState<string | null>(null);
 
   // Refs for fresh closures, request cancellation, and debouncing
   const productsRef = useRef<Product[]>(products);
@@ -786,11 +798,18 @@ export default function App() {
     }
   };
 
-  // Manual sync button handler: syncs statistics & orders on Finance tab, or catalog on Products tab
+  // Manual sync button handler: syncs drivers on Drivers tab, statistics on Finance tab, or catalog on Products tab
   const handleSync = async (silentArg: boolean | unknown = false) => {
     const silent = silentArg === true;
     if (activeTab === 'finance') {
       await handleOrdersRefresh(silent);
+      return;
+    }
+    if (activeTab === 'drivers') {
+      await fetchDrivers(true);
+      if (!silent) {
+        addToast('success', 'Repartidores Sincronizados', 'Lista de repartidores actualizada desde Supabase.');
+      }
       return;
     }
     await fetchProductsPage({ page: currentPage, search: searchQuery, refresh: true, silent });
@@ -1084,6 +1103,115 @@ export default function App() {
     fetchOrdersPage({ page: 1, status: 'all', search: '', dateFrom: '', dateTo: '' });
   };
 
+  const fetchDrivers = async (forceRefresh = false) => {
+    if (forceRefresh) setIsRefreshingDrivers(true);
+    else setIsLoadingDrivers(true);
+    setDriversError(null);
+    try {
+      const res = await fetch('/api/repartidores', {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      if (res.status === 401) {
+        setIsAuthenticated(false);
+        setIsLoginOpen(true);
+        addToast('error', 'Sesión Expirada', 'Inicia sesión nuevamente para gestionar repartidores.');
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setDrivers(Array.isArray(data.drivers) ? data.drivers : []);
+        setDriversConfigured(Boolean(data.configured));
+        setDriversMissingEnv(Array.isArray(data.missingEnv) ? data.missingEnv : []);
+      } else {
+        setDriversError(data?.message || 'No se pudieron cargar los repartidores.');
+      }
+    } catch (err: any) {
+      setDriversError(err?.message || 'Error de conexión al cargar repartidores.');
+    } finally {
+      setIsLoadingDrivers(false);
+      setIsRefreshingDrivers(false);
+      setLastSyncTime(new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+    }
+  };
+
+  const handleToggleAssignDriver = async (driver: DeliveryDriver, nextAssigned: boolean) => {
+    setSavingDriverId(driver.id);
+    try {
+      const res = await fetch(`/api/repartidores/${encodeURIComponent(driver.id)}/assign`, {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ assigned: nextAssigned }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 401 || data?.authRequired) {
+        setIsAuthenticated(false);
+        setIsLoginOpen(true);
+        addToast('error', 'Sesión Expirada', 'Inicia sesión nuevamente.');
+        return;
+      }
+      if (res.ok && data?.success && data?.driver) {
+        const updatedDriver = data.driver;
+        setDrivers((prev) => prev.map((d) => (d.id === updatedDriver.id ? updatedDriver : d)));
+        addToast(
+          'success',
+          nextAssigned ? 'Repartidor Agregado' : 'Repartidor Desvinculado',
+          data.message || `Se actualizó la asignación para ${updatedDriver.name}.`
+        );
+      } else {
+        addToast('error', 'Error de Asignación', data?.message || 'No se pudo actualizar la asignación en Supabase.');
+      }
+    } catch (err: any) {
+      addToast('error', 'Error de Red', err?.message || 'Fallo de conexión al actualizar repartidor.');
+    } finally {
+      setSavingDriverId(null);
+    }
+  };
+
+  const handleCompleteOrder = async (order: StoreOrder) => {
+    if (completingOrderId !== null) return;
+    setCompletingOrderId(order.id);
+    try {
+      const res = await fetch(`/api/woocommerce/orders/${order.id}/status`, {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ status: 'completed' }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 401 || data?.authRequired) {
+        setIsAuthenticated(false);
+        setIsLoginOpen(true);
+        addToast('error', 'Sesión Expirada', 'Inicia sesión nuevamente para completar pedidos.');
+        return;
+      }
+      if (res.ok && data?.success && data?.order) {
+        const completedOrder = data.order;
+        setOrders((prev) => prev.map((o) => (o.id === completedOrder.id ? completedOrder : o)));
+        fetchOrdersSummary(true);
+        addToast(
+          'success',
+          '¡Pedido Completado!',
+          data.message || `Pedido #${completedOrder.number} marcado como completado y actualizado en tu tienda.`
+        );
+      } else {
+        addToast('error', 'No se pudo completar el pedido', data?.message || 'El servidor no confirmó el cambio de estado.');
+      }
+    } catch (err: any) {
+      addToast('error', 'Error al Completar Pedido', err?.message || 'Fallo de red al completar pedido.');
+    } finally {
+      setCompletingOrderId(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!isAuthenticated || activeTab !== 'drivers') return;
+    if (drivers.length === 0) {
+      fetchDrivers(false);
+    }
+  }, [activeTab, isAuthenticated]);
+
   const handleExportOrdersCsv = () => {
     if (orders.length === 0) {
       addToast('info', 'Sin Ventas', 'No hay ventas visibles para exportar en este momento.');
@@ -1121,11 +1249,14 @@ export default function App() {
     setOrdersDateFrom('');
     setOrdersDateTo('');
     hasLoadedOrdersOnceRef.current = false;
+    setDrivers([]);
 
     await fetchProductsPage({ page: 1, search: '', refresh: false, silent: false });
     if (activeTab === 'finance') {
       fetchOrdersSummary(true);
       fetchOrdersPage({ page: 1, status: 'all', search: '', dateFrom: '', dateTo: '', refresh: true });
+    } else if (activeTab === 'drivers') {
+      fetchDrivers(true);
     }
   };
 
@@ -1147,6 +1278,7 @@ export default function App() {
     setOrders([]);
     setOrdersSummary(null);
     setOrdersError(null);
+    setDrivers([]);
     hasLoadedOrdersOnceRef.current = false;
     setActiveTab('products');
     setIsLoginOpen(true);
@@ -1305,6 +1437,26 @@ export default function App() {
                 {ordersSummary && (
                   <span className="text-[11px] font-semibold text-[#64748B] tabular-nums">
                     ({ordersSummary.totalOrders})
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'drivers'}
+                onClick={() => setActiveTab('drivers')}
+                className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'drivers'
+                    ? 'border-[#FF5A00] text-[#0F172A]'
+                    : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
+                }`}
+              >
+                <Truck className={`w-4 h-4 ${activeTab === 'drivers' ? 'text-[#FF5A00]' : 'text-[#64748B]'}`} />
+                <span>Repartidores</span>
+                {drivers.length > 0 && (
+                  <span className="text-[11px] font-semibold text-[#64748B] tabular-nums">
+                    ({drivers.filter((d) => d.assignedToStore).length}/{drivers.length})
                   </span>
                 )}
               </button>
@@ -1526,7 +1678,7 @@ export default function App() {
             onDownloadCsv={handleDownloadCsv}
           />
             </>
-          ) : (
+          ) : activeTab === 'finance' ? (
             <FinanceView
               vendor={currentVendor}
               config={config}
@@ -1552,6 +1704,21 @@ export default function App() {
               onRefresh={handleOrdersRefresh}
               onExportCsv={handleExportOrdersCsv}
               onResetFilters={handleOrdersResetFilters}
+              completingOrderId={completingOrderId}
+              onCompleteOrder={handleCompleteOrder}
+            />
+          ) : (
+            <DriversView
+              vendor={currentVendor}
+              drivers={drivers}
+              configured={driversConfigured}
+              missingEnv={driversMissingEnv}
+              loading={isLoadingDrivers}
+              isRefreshing={isRefreshingDrivers}
+              error={driversError}
+              savingDriverId={savingDriverId}
+              onRefresh={() => fetchDrivers(true)}
+              onToggleAssign={handleToggleAssignDriver}
             />
           )}
         </>
