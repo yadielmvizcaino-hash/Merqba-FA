@@ -65,6 +65,13 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
   return false;
 }
 
+function cleanEnvVal(val: string | undefined): string {
+  return String(val || '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+}
+
 export function getSupabaseConfig(): {
   configured: boolean;
   missing: string[];
@@ -73,21 +80,26 @@ export function getSupabaseConfig(): {
   table: string;
   explicitStoreColumn?: string;
 } {
-  const rawUrl = String(process.env.SUPABASE_URL || '').trim();
-  const rawKey = String(
+  const rawUrl = cleanEnvVal(
+    process.env.SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL
+  );
+  const rawKey = cleanEnvVal(
     process.env.SUPABASE_SECRET_KEY ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SERVICE_KEY ||
     process.env.SUPABASE_KEY ||
     process.env.SUPABASE_PUBLISHABLE_KEY ||
     process.env.SUPABASE_ANON_KEY ||
-    ''
-  ).trim();
-  const rawTable = String(process.env.SUPABASE_REPARTIDORES_TABLE || 'Repartidores').trim() || 'Repartidores';
-  const rawStoreCol = String(process.env.SUPABASE_REPARTIDOR_STORE_COLUMN || '').trim();
+    process.env.VITE_SUPABASE_ANON_KEY
+  );
+  const rawTable = cleanEnvVal(process.env.SUPABASE_REPARTIDORES_TABLE) || 'Repartidores';
+  const rawStoreCol = cleanEnvVal(process.env.SUPABASE_REPARTIDOR_STORE_COLUMN);
 
   const missing: string[] = [];
   if (!rawUrl) missing.push('SUPABASE_URL');
-  if (!rawKey) missing.push('SUPABASE_SERVICE_ROLE_KEY');
+  if (!rawKey) missing.push('SUPABASE_SECRET_KEY');
 
   if (missing.length > 0) {
     return { configured: false, missing, table: rawTable };
