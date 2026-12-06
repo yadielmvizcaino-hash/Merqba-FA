@@ -75,10 +75,11 @@ export function getSupabaseConfig(): {
 } {
   const rawUrl = String(process.env.SUPABASE_URL || '').trim();
   const rawKey = String(
+    process.env.SUPABASE_SECRET_KEY ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.SUPABASE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
     process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
     ''
   ).trim();
   const rawTable = String(process.env.SUPABASE_REPARTIDORES_TABLE || 'Repartidores').trim() || 'Repartidores';
