@@ -408,11 +408,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               )}
             </div>
 
-            {/* Metadata chips: ID, SKU, Category */}
+            {/* Metadata chips: SKU, Category */}
             <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-              <span className="font-bold bg-[#F1F5F9] text-[#0F172A] px-1.5 py-0.5 rounded border border-[#E2E8F0] tabular-nums">
-                ID: #{product.id}
-              </span>
               <span className="text-[#64748B] font-mono text-[10px] sm:text-[11px]">
                 SKU: {product.sku}
               </span>

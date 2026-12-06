@@ -55,7 +55,7 @@ export const DeleteConfirmationModal: React.FC<DeleteConfirmationModalProps> = (
             />
             <div className="min-w-0 flex-1">
               <span className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider">
-                ID: #{product.id} • SKU: {product.sku}
+                {product.sku ? `SKU: ${product.sku}` : product.category}
               </span>
               <h3 className="font-bold text-xs sm:text-sm text-[#0F172A] line-clamp-2 leading-tight mt-0.5">
                 {product.name}

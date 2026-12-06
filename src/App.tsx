@@ -808,7 +808,7 @@ export default function App() {
     if (activeTab === 'drivers') {
       await fetchDrivers(true);
       if (!silent) {
-        addToast('success', 'Repartidores Sincronizados', 'Lista de repartidores actualizada desde Supabase.');
+        addToast('success', 'Repartidores Sincronizados', 'Lista de repartidores actualizada.');
       }
       return;
     }
@@ -1160,7 +1160,7 @@ export default function App() {
           data.message || `Se actualizó la asignación para ${updatedDriver.name}.`
         );
       } else {
-        addToast('error', 'Error de Asignación', data?.message || 'No se pudo actualizar la asignación en Supabase.');
+        addToast('error', 'Error de Asignación', data?.message || 'No se pudo actualizar la asignación del repartidor.');
       }
     } catch (err: any) {
       addToast('error', 'Error de Red', err?.message || 'Fallo de conexión al actualizar repartidor.');
@@ -1341,7 +1341,7 @@ export default function App() {
         addToast(
           'success',
           'Producto Creado con Éxito',
-          `"${createdProduct.name}" ha sido creado en tu tienda (ID #${createdProduct.id}).`
+          `"${createdProduct.name}" ha sido creado en tu tienda.`
         );
         return true;
       } else {

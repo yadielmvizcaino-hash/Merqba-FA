@@ -2198,7 +2198,7 @@ app.get('/api/repartidores', async (req, res) => {
     return res.status(status).json({
       success: false,
       configured: true,
-      message: err?.message || 'No se pudo cargar la lista de repartidores desde Supabase.',
+      message: err?.message || 'No se pudo cargar la lista de repartidores.',
     });
   }
 });
@@ -2247,14 +2247,14 @@ app.put('/api/repartidores/:id/assign', async (req, res) => {
       driver,
       vendorId: session.vendorId,
       message: req.body.assigned
-        ? `${driver.name} asignado a tu tienda (#${session.vendorId}).`
-        : `${driver.name} desvinculado de tu tienda (#${session.vendorId}).`,
+        ? `${driver.name} asignado a tu tienda.`
+        : `${driver.name} desvinculado de tu tienda.`,
     });
   } catch (err: any) {
     const status = err?.httpStatus || 502;
     return res.status(status).json({
       success: false,
-      message: err?.message || 'No se pudo actualizar la asignación del repartidor en Supabase.',
+      message: err?.message || 'No se pudo actualizar la asignación del repartidor.',
     });
   }
 });

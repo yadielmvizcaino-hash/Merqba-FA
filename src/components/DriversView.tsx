@@ -66,7 +66,6 @@ export const DriversView: React.FC<DriversViewProps> = ({
       if (!q) return true;
       return (
         driver.name.toLowerCase().includes(q) ||
-        driver.id.toLowerCase().includes(q) ||
         (driver.phone || '').toLowerCase().includes(q) ||
         (driver.email || '').toLowerCase().includes(q) ||
         (driver.zone || '').toLowerCase().includes(q) ||
@@ -86,8 +85,8 @@ export const DriversView: React.FC<DriversViewProps> = ({
           <h2 className="text-lg sm:text-xl font-bold text-[#0F172A] tracking-tight">
             Repartidores de {vendor.storeName}
           </h2>
-          <p className="text-xs sm:text-sm text-[#64748B] mt-0.5 tabular-nums">
-            ID de tienda: #{vendor.id} · Marca los repartidores registrados que deseas agregar a tu tienda en Supabase
+          <p className="text-xs sm:text-sm text-[#64748B] mt-0.5">
+            Marca los repartidores registrados que deseas agregar a tu tienda
           </p>
         </div>
 
@@ -96,34 +95,27 @@ export const DriversView: React.FC<DriversViewProps> = ({
           onClick={onRefresh}
           disabled={loading || isRefreshing}
           className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-[#F8FAFC] active:bg-[#F1F5F9] text-[#0F172A] border border-[#CBD5E1] hover:border-[#94A3B8] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-auto disabled:opacity-50"
-          title="Recargar tabla de repartidores"
+          title="Recargar lista de repartidores"
         >
           <RefreshCw className={`w-3.5 h-3.5 text-[#EA580C] ${isRefreshing ? 'animate-spin' : ''}`} />
           <span>Actualizar lista</span>
         </button>
       </div>
 
-      {/* Unconfigured Supabase Setup Notice */}
+      {/* Unconfigured Setup Notice */}
       {!loading && !configured && (
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-6 sm:p-8 max-w-2xl mx-auto space-y-3">
           <div className="w-11 h-11 bg-[#FFF7ED] text-[#EA580C] border border-[#FED7AA] rounded-xl flex items-center justify-center">
             <Settings className="w-5 h-5" />
           </div>
           <h3 className="text-base font-bold text-[#0F172A]">
-            Conecta tu base de datos de repartidores en Supabase
+            Directorio de repartidores no disponible
           </h3>
           <p className="text-xs sm:text-sm text-[#475569] leading-relaxed">
-            Para cargar los repartidores registrados y guardar la asignación del ID de tu tienda (#{vendor.id}), configura las variables de servidor en <strong>Secrets</strong>:
+            La gestión de repartidores aún no está habilitada en esta tienda. Contacta al administrador del sistema para activar el servicio.
           </p>
-          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-3 text-xs font-mono text-[#0F172A] space-y-1">
-            {(missingEnv.length > 0 ? missingEnv : ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']).map((envName) => (
-              <div key={envName}>{envName}</div>
-            ))}
-            <div className="text-[#64748B]">SUPABASE_REPARTIDORES_TABLE=repartidores (opcional)</div>
-            <div className="text-[#64748B]">SUPABASE_REPARTIDOR_STORE_COLUMN=tienda_ids (opcional)</div>
-          </div>
           <p className="text-xs text-[#64748B]">
-            Una vez agregadas, pulsa <strong>Actualizar lista</strong> para cargar automáticamente la tabla de repartidores.
+            Una vez activado, pulsa <strong>Actualizar lista</strong> para cargar automáticamente los repartidores disponibles.
           </p>
         </div>
       )}
@@ -154,7 +146,7 @@ export const DriversView: React.FC<DriversViewProps> = ({
                   {drivers.length}
                 </div>
                 <p className="mt-1 text-xs text-[#64748B]">
-                  Disponibles en el directorio de Supabase
+                  Disponibles en el directorio
                 </p>
               </div>
 
@@ -168,8 +160,8 @@ export const DriversView: React.FC<DriversViewProps> = ({
                 <div className="mt-2 text-2xl font-extrabold text-[#15803D] tabular-nums">
                   {assignedCount}
                 </div>
-                <p className="mt-1 text-xs text-[#64748B] tabular-nums">
-                  Vinculados al ID de tienda #{vendor.id}
+                <p className="mt-1 text-xs text-[#64748B] truncate">
+                  Asignados a {vendor.storeName}
                 </p>
               </div>
 
@@ -252,46 +244,25 @@ export const DriversView: React.FC<DriversViewProps> = ({
           {error && (
             <div
               role="alert"
-              className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl p-4 space-y-3"
+              className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
             >
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                <div className="flex items-start gap-2.5">
-                  <AlertCircle className="w-4 h-4 text-[#B91C1C] shrink-0 mt-0.5" />
-                  <div>
-                    <p className="text-xs sm:text-sm font-bold text-[#991B1B]">
-                      No se pudo cargar o actualizar la tabla de repartidores
-                    </p>
-                    <p className="text-xs text-[#B91C1C] mt-0.5 leading-relaxed">{error}</p>
-                  </div>
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-[#B91C1C] shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-xs sm:text-sm font-bold text-[#991B1B]">
+                    No se pudo cargar o actualizar la tabla de repartidores
+                  </p>
+                  <p className="text-xs text-[#B91C1C] mt-0.5 leading-relaxed">{error}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={onRefresh}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-[#FEF2F2] text-[#991B1B] border border-[#FECACA] text-xs font-bold rounded-lg cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Reintentar</span>
-                </button>
               </div>
-
-              {/permission denied|permiso denegado|grant/i.test(error) && (
-                <div className="bg-white border border-[#FCA5A5] rounded-lg p-3 text-xs space-y-2 text-[#475569]">
-                  <p className="font-semibold text-[#991B1B]">
-                    Solución rápida en Supabase:
-                  </p>
-                  <p>
-                    <strong>Opción A (Recomendada):</strong> Configura en el servidor la clave secreta <code>service_role</code> (se encuentra en tu panel de Supabase &rarr; <em>Project Settings</em> &rarr; <em>API</em> &rarr; <em>Project API keys</em> &rarr; <em>service_role secret</em>).
-                  </p>
-                  <p>
-                    <strong>Opción B (Con tu clave pública actual):</strong> En tu panel de Supabase entra al <strong>SQL Editor</strong> y ejecuta:
-                  </p>
-                  <pre className="bg-[#0F172A] text-[#38BDF8] p-2.5 rounded text-[11px] font-mono overflow-x-auto select-all leading-relaxed whitespace-pre-wrap">
-{`GRANT SELECT, UPDATE ON public."Repartidores" TO anon;
-ALTER TABLE public."Repartidores" ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Permitir gestión de repartidores" ON public."Repartidores" FOR ALL TO anon USING (true) WITH CHECK (true);`}
-                  </pre>
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-[#FEF2F2] text-[#991B1B] border border-[#FECACA] text-xs font-bold rounded-lg cursor-pointer whitespace-nowrap shrink-0 self-start sm:self-center"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Reintentar</span>
+              </button>
             </div>
           )}
 
@@ -360,8 +331,9 @@ CREATE POLICY "Permitir gestión de repartidores" ON public."Repartidores" FOR A
                               {driver.name}
                             </div>
                             <div className="text-xs text-[#64748B] tabular-nums">
-                              ID #{driver.id}
-                              {driver.assignedStoresCount > 0 ? ` · ${driver.assignedStoresCount} ${driver.assignedStoresCount === 1 ? 'tienda' : 'tiendas'}` : ''}
+                              {driver.assignedStoresCount > 0
+                                ? `${driver.assignedStoresCount} ${driver.assignedStoresCount === 1 ? 'tienda asignada' : 'tiendas asignadas'}`
+                                : 'Repartidor registrado'}
                             </div>
                           </td>
                           <td className="py-3.5 px-4 text-xs text-[#475569]">
@@ -410,9 +382,9 @@ CREATE POLICY "Permitir gestión de repartidores" ON public."Repartidores" FOR A
                           </td>
                           <td className="py-3.5 px-4 whitespace-nowrap">
                             {driver.assignedToStore ? (
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold bg-[#FFF7ED] text-[#C2410C] border-[#FED7AA] tabular-nums">
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold bg-[#FFF7ED] text-[#C2410C] border-[#FED7AA]">
                                 <UserCheck className="w-3.5 h-3.5 shrink-0" />
-                                <span>Agregado (#{vendor.id})</span>
+                                <span>Agregado</span>
                               </span>
                             ) : (
                               <span className="text-xs text-[#64748B]">Disponible para asignar</span>
@@ -449,10 +421,11 @@ CREATE POLICY "Permitir gestión de repartidores" ON public."Repartidores" FOR A
                           )}
                           <div className="min-w-0">
                             <div className="text-sm font-bold text-[#0F172A] truncate">{driver.name}</div>
-                            <div className="text-xs text-[#64748B] tabular-nums">
-                              ID #{driver.id}
-                              {driver.phone ? ` · ${driver.phone}` : ''}
-                            </div>
+                            {driver.phone && (
+                              <div className="text-xs text-[#64748B] tabular-nums">
+                                {driver.phone}
+                              </div>
+                            )}
                           </div>
                         </label>
 
@@ -493,7 +466,7 @@ CREATE POLICY "Permitir gestión de repartidores" ON public."Repartidores" FOR A
               <p className="text-xs sm:text-sm text-[#64748B]">
                 {hasActiveFilters
                   ? 'Prueba limpiando el buscador o seleccionando "Todos" para ver el listado completo.'
-                  : 'Cuando existan repartidores registrados en tu tabla de Supabase, aparecerán aquí listos para asignar a tu tienda.'}
+                  : 'Cuando existan repartidores registrados en el sistema, aparecerán aquí listos para asignar a tu tienda.'}
               </p>
               <div className="pt-1">
                 {hasActiveFilters ? (

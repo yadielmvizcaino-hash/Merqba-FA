@@ -153,7 +153,7 @@ export const ProductQuickEditModal: React.FC<ProductQuickEditModalProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="text-[10px] font-bold tracking-wider uppercase text-[#FFA000]">
-                Edición Rápida • ID: #{product.id}
+                Edición Rápida • {product.sku ? `SKU: ${product.sku}` : product.category}
               </span>
             </div>
             <h2 className="text-base font-bold truncate text-white">{product.name}</h2>

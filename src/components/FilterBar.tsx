@@ -75,8 +75,8 @@ export const FilterBar: React.FC<FilterBarProps> = ({
                 <option value="price-desc">Precio: mayor a menor</option>
                 <option value="stock-asc">Stock: menor a mayor</option>
                 <option value="stock-desc">Stock: mayor a menor</option>
-                <option value="id-desc">ID: más recientes</option>
-                <option value="id-asc">ID: más antiguos</option>
+                <option value="id-desc">Más recientes</option>
+                <option value="id-asc">Más antiguos</option>
               </select>
             </div>
           </div>

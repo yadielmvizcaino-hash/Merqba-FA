@@ -97,22 +97,22 @@ export function getSupabaseConfig(): {
   try {
     parsedUrl = new URL(rawUrl);
   } catch {
-    throw Object.assign(new Error('SUPABASE_URL no tiene un formato de URL válido.'), { httpStatus: 500 });
+    throw Object.assign(new Error('La configuración del directorio de repartidores no es válida.'), { httpStatus: 500 });
   }
 
   if (parsedUrl.protocol !== 'https:' || isPrivateOrLoopbackHost(parsedUrl.hostname)) {
     throw Object.assign(
-      new Error('SUPABASE_URL debe usar HTTPS hacia un dominio público válido de Supabase.'),
+      new Error('La dirección del servicio de repartidores no es válida.'),
       { httpStatus: 500 }
     );
   }
 
   if (!SAFE_IDENT_REGEX.test(rawTable)) {
-    throw Object.assign(new Error('Nombre de tabla de repartidores inválido.'), { httpStatus: 500 });
+    throw Object.assign(new Error('Configuración de lista de repartidores no válida.'), { httpStatus: 500 });
   }
 
   if (rawStoreCol && !SAFE_IDENT_REGEX.test(rawStoreCol)) {
-    throw Object.assign(new Error('Nombre de columna de tienda inválido.'), { httpStatus: 500 });
+    throw Object.assign(new Error('Configuración de columna de tienda no válida.'), { httpStatus: 500 });
   }
 
   return {
@@ -344,7 +344,7 @@ export async function listDriversForVendor(vendorId: number): Promise<{
 }> {
   const cfg = getSupabaseConfig();
   if (!cfg.configured || !cfg.baseUrl || !cfg.apiKey) {
-    throw Object.assign(new Error('Supabase no configurado en el servidor.'), { httpStatus: 503 });
+    throw Object.assign(new Error('Servicio de repartidores no configurado en el servidor.'), { httpStatus: 503 });
   }
 
   let targetTable = cfg.table;
@@ -411,16 +411,15 @@ export async function listDriversForVendor(vendorId: number): Promise<{
     }
 
     const errText = await res.text().catch(() => '');
+    console.error('[Drivers] listDriversForVendor failed:', res.status, sanitizeLogMessage(errText).slice(0, 160));
     if (res.status === 401 && errText.includes('permission denied')) {
       throw Object.assign(
-        new Error(
-          `Permiso denegado para la tabla "${targetTable}" en Supabase. Configura la clave service_role (secret) en SUPABASE_SERVICE_ROLE_KEY, o ejecuta en Supabase la función RPC get_repartidores_para_tiendas.`
-        ),
+        new Error('Permiso insuficiente en el servidor para consultar los repartidores.'),
         { httpStatus: 502 }
       );
     }
     throw Object.assign(
-      new Error(`Error consultando repartidores en Supabase (HTTP ${res.status}): ${sanitizeLogMessage(errText).slice(0, 140)}`),
+      new Error('No se pudo consultar la lista de repartidores en este momento.'),
       { httpStatus: 502 }
     );
   }
@@ -454,12 +453,12 @@ export async function assignDriverToVendor(
   assign: boolean
 ): Promise<NormalizedDriver> {
   if (!SAFE_ID_REGEX.test(driverId)) {
-    throw Object.assign(new Error('Identificador de repartidor inválido.'), { httpStatus: 400 });
+    throw Object.assign(new Error('Repartidor seleccionado no válido.'), { httpStatus: 400 });
   }
 
   const cfg = getSupabaseConfig();
   if (!cfg.configured || !cfg.baseUrl || !cfg.apiKey) {
-    throw Object.assign(new Error('Supabase no configurado en el servidor.'), { httpStatus: 503 });
+    throw Object.assign(new Error('Servicio de repartidores no configurado en el servidor.'), { httpStatus: 503 });
   }
 
   let targetTable = cfg.table;
@@ -520,16 +519,15 @@ export async function assignDriverToVendor(
     }
 
     const errText = await readRes.text().catch(() => '');
+    console.error('[Drivers] read driver failed:', readRes.status, sanitizeLogMessage(errText).slice(0, 160));
     if (readRes.status === 401 && errText.includes('permission denied')) {
       throw Object.assign(
-        new Error(
-          `Permiso denegado para la tabla "${targetTable}" en Supabase. Utiliza la clave service_role (secret) en SUPABASE_SERVICE_ROLE_KEY, o agrega la función toggle_tienda_asociada.`
-        ),
+        new Error('Permiso insuficiente en el servidor para gestionar repartidores.'),
         { httpStatus: 502 }
       );
     }
     throw Object.assign(
-      new Error(`No se pudo consultar el repartidor (HTTP ${readRes.status}): ${sanitizeLogMessage(errText).slice(0, 120)}`),
+      new Error('No se pudo consultar la información del repartidor en este momento.'),
       { httpStatus: 502 }
     );
   }
@@ -550,9 +548,7 @@ export async function assignDriverToVendor(
 
   if (!schema.storeColumn || !SAFE_IDENT_REGEX.test(schema.storeColumn)) {
     throw Object.assign(
-      new Error(
-        'La tabla de repartidores no tiene una columna de tiendas reconocible (ej. tienda_ids o tienda_id). Configura SUPABASE_REPARTIDOR_STORE_COLUMN.'
-      ),
+      new Error('No se encontró una estructura compatible para asignar tiendas al repartidor.'),
       { httpStatus: 422 }
     );
   }
@@ -630,8 +626,9 @@ export async function assignDriverToVendor(
     }
 
     const errText = await patchRes.text().catch(() => '');
+    console.error('[Drivers] update driver assignment failed:', patchRes.status, sanitizeLogMessage(errText).slice(0, 160));
     throw Object.assign(
-      new Error(`No se pudo actualizar la asignación en Supabase (HTTP ${patchRes.status}): ${sanitizeLogMessage(errText).slice(0, 140)}`),
+      new Error('No se pudo actualizar la asignación del repartidor en este momento.'),
       { httpStatus: 502 }
     );
   }

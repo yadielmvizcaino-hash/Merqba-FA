@@ -5,97 +5,67 @@ export interface CsvExportResult {
   count: number;
 }
 
+const CSV_SEPARATOR = ';';
+
 /**
- * Escapes a cell value for standard CSV compliance (RFC 4180) and prevents CSV formula injection.
+ * Strips stray HTML tags, decodes common entities, and collapses line breaks
+ * so Excel never splits a single product/order row across multiple lines.
  */
-const escapeCsvCell = (value: string | number | boolean | null | undefined): string => {
-  if (value === null || value === undefined) return '""';
-  let stringValue = String(value);
-  if (/^[=+\-@\t\r]/.test(stringValue)) {
-    stringValue = `'${stringValue}`;
-  }
-  if (stringValue.includes(',') || stringValue.includes('"') || stringValue.includes('\n') || stringValue.includes('\r')) {
-    return `"${stringValue.replace(/"/g, '""')}"`;
-  }
-  return `"${stringValue}"`;
+const cleanTextForCsv = (raw: string): string => {
+  return raw
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&#8211;|&ndash;/g, '-')
+    .replace(/&#8212;|&mdash;/g, '-')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 };
 
 /**
- * Exports the filtered product list for the logged-in vendor to a CSV file for offline audits.
+ * Formats a cell cleanly for Microsoft Office Excel (Spanish locale using `;` separator)
+ * without wrapping every plain number/word in unnecessary quotes, while still preventing formula injection.
  */
-export const exportProductsToCsv = (
-  products: Product[],
-  vendor: DokanVendor,
-  config: StoreConfig
-): CsvExportResult => {
-  const headers = [
-    'ID Producto',
-    'Nombre del Producto',
-    'SKU',
-    'Categoría',
-    `Precio Venta (${config.currencySymbol})`,
-    `Precio Regular (${config.currencySymbol})`,
-    `Precio Rebajado (${config.currencySymbol})`,
-    'Cantidad en Stock',
-    'Estado de Stock',
-    'Gestiona Inventario',
-    'Estado de Sincronización',
-    'Etiquetas',
-    'ID Vendedor',
-    'Tienda / Negocio',
-    'Email Vendedor',
-    'URL Imagen',
-    'Fecha de Auditoría',
-  ];
+const formatCsvCell = (value: string | number | boolean | null | undefined): string => {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : '';
+  }
 
-  const exportDate = new Date().toLocaleString('es-ES', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+  let text = cleanTextForCsv(String(value));
+  if (!text) return '';
 
-  const rows = products.map((p) => [
-    escapeCsvCell(p.id),
-    escapeCsvCell(p.name),
-    escapeCsvCell(p.sku),
-    escapeCsvCell(p.category),
-    escapeCsvCell(p.price.toFixed(2)),
-    escapeCsvCell(p.regularPrice.toFixed(2)),
-    escapeCsvCell(p.salePrice !== undefined ? p.salePrice.toFixed(2) : ''),
-    escapeCsvCell(p.stockQuantity),
-    escapeCsvCell(p.stockStatus === 'instock' && p.stockQuantity > 0 ? 'En Stock' : 'Agotado'),
-    escapeCsvCell(p.manageStock ? 'Sí' : 'No'),
-    escapeCsvCell(p.isModifiedLocally ? 'Cambio Local Pendiente' : 'Sincronizado'),
-    escapeCsvCell((p.tags || []).join(', ')),
-    escapeCsvCell(vendor.id),
-    escapeCsvCell(vendor.storeName),
-    escapeCsvCell(vendor.email),
-    escapeCsvCell(p.imageUrl),
-    escapeCsvCell(exportDate),
-  ]);
+  // Guard against spreadsheet formula injection for non-numeric strings
+  const isNegativeNumber = /^-\d+([.,]\d+)?$/.test(text);
+  if (!isNegativeNumber && /^[=+@]/.test(text)) {
+    text = `'${text}`;
+  } else if (!isNegativeNumber && text.startsWith('-')) {
+    text = `'${text}`;
+  }
 
-  const csvContent = [headers.map((h) => `"${h}"`).join(','), ...rows.map((r) => r.join(','))].join('\r\n');
+  if (text.includes(CSV_SEPARATOR) || text.includes('"') || text.includes('\n') || text.includes('\r')) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+};
 
-  // Prepend UTF-8 BOM (\uFEFF) for Microsoft Excel compatibility with accents and international characters
-  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
-
-  // Generate safe filename with store name and current date/time
-  const storeSlug = vendor.storeName
+const buildSlug = (name: string): string =>
+  name
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
+    .replace(/^_+|_+$/g, '') || 'tienda';
 
-  const now = new Date();
-  const dateStamp = now.toISOString().slice(0, 10);
-  const timeStamp = now.toTimeString().slice(0, 5).replace(':', '');
-  const filename = `merqba_fa_auditoria_${storeSlug}_${dateStamp}_${timeStamp}.csv`;
-
-  // Trigger browser file download
+const downloadCsvFile = (csvLines: string[], filename: string) => {
+  const csvContent = csvLines.join('\r\n');
+  // UTF-8 BOM (\uFEFF) ensures Microsoft Office Excel renders Spanish accents properly
+  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);
@@ -105,6 +75,62 @@ export const exportProductsToCsv = (
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+};
+
+/**
+ * Exports the filtered product list for the logged-in vendor to a clean Excel-ready CSV file.
+ */
+export const exportProductsToCsv = (
+  products: Product[],
+  vendor: DokanVendor,
+  config: StoreConfig
+): CsvExportResult => {
+  const headers = [
+    'Producto',
+    'SKU',
+    'Categoría',
+    `Precio Venta (${config.currencySymbol})`,
+    `Precio Regular (${config.currencySymbol})`,
+    `Precio Oferta (${config.currencySymbol})`,
+    'Stock',
+    'Disponibilidad',
+    'Tienda',
+    'Fecha de Exportación',
+  ];
+
+  const exportDate = new Date()
+    .toLocaleString('es-ES', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+    .replace(',', '');
+
+  const rows = products.map((p) =>
+    [
+      formatCsvCell(p.name),
+      formatCsvCell(p.sku),
+      formatCsvCell(p.category),
+      formatCsvCell(p.price.toFixed(2)),
+      formatCsvCell(p.regularPrice.toFixed(2)),
+      formatCsvCell(p.salePrice !== undefined ? p.salePrice.toFixed(2) : ''),
+      formatCsvCell(p.stockQuantity),
+      formatCsvCell(p.stockStatus === 'instock' && p.stockQuantity > 0 ? 'En Stock' : 'Agotado'),
+      formatCsvCell(vendor.storeName),
+      formatCsvCell(exportDate),
+    ].join(CSV_SEPARATOR)
+  );
+
+  const lines = [headers.map((h) => formatCsvCell(h)).join(CSV_SEPARATOR), ...rows];
+
+  const now = new Date();
+  const dateStamp = now.toISOString().slice(0, 10);
+  const timeStamp = now.toTimeString().slice(0, 5).replace(':', '');
+  const filename = `catalogo_${buildSlug(vendor.storeName)}_${dateStamp}_${timeStamp}.csv`;
+
+  downloadCsvFile(lines, filename);
 
   return {
     filename,
@@ -127,23 +153,18 @@ export const exportOrdersToCsv = (
   vendor: DokanVendor
 ): CsvExportResult => {
   const headers = [
-    '# Pedido',
-    'ID Interno',
-    'Fecha de Creación',
-    'Fecha de Pago',
+    'Pedido',
+    'Fecha',
     'Estado',
     'Cliente',
-    'Correo Cliente',
     'Método de Pago',
-    'Cantidad de Artículos',
+    'Artículos',
     'Productos',
     'Subtotal',
     'Envío',
     'Descuentos',
-    'Impuestos',
-    'Reembolso',
     'Total Pedido',
-    'Ganancia Neta Tienda',
+    'Ganancia Tienda',
     'Moneda',
     'Tienda',
   ];
@@ -152,65 +173,47 @@ export const exportOrdersToCsv = (
     if (!iso) return '';
     const d = new Date(iso);
     if (isNaN(d.getTime())) return iso;
-    return d.toLocaleString('es-ES', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+    return d
+      .toLocaleString('es-ES', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+      .replace(',', '');
   };
 
-  const rows = orders.map((o) => [
-    escapeCsvCell(`#${o.number}`),
-    escapeCsvCell(o.id),
-    escapeCsvCell(formatDate(o.dateCreated)),
-    escapeCsvCell(formatDate(o.datePaid)),
-    escapeCsvCell(ORDER_STATUS_LABELS[o.status] || o.status),
-    escapeCsvCell(o.customerName),
-    escapeCsvCell(o.customerEmail),
-    escapeCsvCell(o.paymentMethodTitle),
-    escapeCsvCell(o.itemsCount),
-    escapeCsvCell(o.lineItems.map((li) => `${li.quantity}x ${li.name}`).join(' | ')),
-    escapeCsvCell(o.subtotal.toFixed(2)),
-    escapeCsvCell(o.shippingTotal.toFixed(2)),
-    escapeCsvCell(o.discountTotal.toFixed(2)),
-    escapeCsvCell(o.taxTotal.toFixed(2)),
-    escapeCsvCell(o.refundTotal.toFixed(2)),
-    escapeCsvCell(o.total.toFixed(2)),
-    escapeCsvCell(o.vendorEarning.toFixed(2)),
-    escapeCsvCell(o.currency),
-    escapeCsvCell(vendor.storeName),
-  ]);
+  const rows = orders.map((o) =>
+    [
+      formatCsvCell(`#${o.number}`),
+      formatCsvCell(formatDate(o.dateCreated)),
+      formatCsvCell(ORDER_STATUS_LABELS[o.status] || o.status),
+      formatCsvCell(o.customerName),
+      formatCsvCell(o.paymentMethodTitle),
+      formatCsvCell(o.itemsCount),
+      formatCsvCell(o.lineItems.map((li) => `${li.quantity}x ${cleanTextForCsv(li.name)}`).join(', ')),
+      formatCsvCell(o.subtotal.toFixed(2)),
+      formatCsvCell(o.shippingTotal.toFixed(2)),
+      formatCsvCell(o.discountTotal.toFixed(2)),
+      formatCsvCell(o.total.toFixed(2)),
+      formatCsvCell(o.vendorEarning.toFixed(2)),
+      formatCsvCell(o.currency),
+      formatCsvCell(vendor.storeName),
+    ].join(CSV_SEPARATOR)
+  );
 
-  const csvContent = [headers.map((h) => `"${h}"`).join(','), ...rows.map((r) => r.join(','))].join('\r\n');
-  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
-
-  const storeSlug = vendor.storeName
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
+  const lines = [headers.map((h) => formatCsvCell(h)).join(CSV_SEPARATOR), ...rows];
 
   const now = new Date();
   const dateStamp = now.toISOString().slice(0, 10);
   const timeStamp = now.toTimeString().slice(0, 5).replace(':', '');
-  const filename = `merqba_finanzas_${storeSlug}_${dateStamp}_${timeStamp}.csv`;
+  const filename = `finanzas_${buildSlug(vendor.storeName)}_${dateStamp}_${timeStamp}.csv`;
 
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.setAttribute('href', url);
-  link.setAttribute('download', filename);
-  link.style.visibility = 'hidden';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  downloadCsvFile(lines, filename);
 
   return {
     filename,
     count: orders.length,
   };
 };
-

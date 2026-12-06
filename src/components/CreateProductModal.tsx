@@ -171,7 +171,7 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
             <div>
               <h2 className="text-sm font-bold text-white">Añadir Nuevo Producto</h2>
               <p className="text-[11px] text-slate-400">
-                Para vendedor: <span className="text-[#FFA000] font-bold">{vendor.storeName}</span> (ID #{vendor.id})
+                Para vendedor: <span className="text-[#FFA000] font-bold">{vendor.storeName}</span>
               </p>
             </div>
           </div>

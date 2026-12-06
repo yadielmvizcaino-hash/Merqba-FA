@@ -269,11 +269,6 @@ export const StoreConfigModal: React.FC<StoreConfigModalProps> = ({
                     <span className="font-extrabold text-xs text-[#0F172A] truncate">
                       {currentVendor ? currentVendor.storeName : 'Vendedor Actual'}
                     </span>
-                    {currentVendor && (
-                      <span className="text-[10px] font-bold text-[#64748B] bg-slate-200 px-1.5 py-0.2 rounded">
-                        ID #{currentVendor.id}
-                      </span>
-                    )}
                   </div>
                 </div>
 
