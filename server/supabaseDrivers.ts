@@ -379,11 +379,41 @@ export async function listDriversForVendor(vendorId: number): Promise<{
   }
 
   if (!res.ok) {
+    // Fallback: Check if secure RPC function get_repartidores_para_tiendas is defined
+    try {
+      const ctrlRpc = new AbortController();
+      const timerRpc = setTimeout(() => ctrlRpc.abort(), 8000);
+      const rpcRes = await fetch(`${cfg.baseUrl}/rest/v1/rpc/get_repartidores_para_tiendas`, {
+        method: 'POST',
+        headers: buildSupabaseHeaders(cfg.apiKey!),
+        body: JSON.stringify({}),
+        signal: ctrlRpc.signal,
+      });
+      clearTimeout(timerRpc);
+      if (rpcRes.ok) {
+        const rpcRows = await rpcRes.json();
+        if (Array.isArray(rpcRows)) {
+          const drivers = rpcRows
+            .map((r: any) => mapDriverRow(r, 'id', 'Asociado', vendorId))
+            .sort((a, b) => {
+              if (a.assignedToStore !== b.assignedToStore) return a.assignedToStore ? -1 : 1;
+              return a.name.localeCompare(b.name, 'es');
+            });
+          return {
+            drivers,
+            storeColumn: 'Asociado',
+          };
+        }
+      }
+    } catch {
+      // Fall through to standard error handling
+    }
+
     const errText = await res.text().catch(() => '');
     if (res.status === 401 && errText.includes('permission denied')) {
       throw Object.assign(
         new Error(
-          `Permiso denegado para la tabla "${targetTable}" en Supabase. Utiliza la clave service_role (secret) en SUPABASE_SERVICE_ROLE_KEY, o ejecuta en el SQL Editor de Supabase: GRANT SELECT, UPDATE ON public."${targetTable}" TO anon;`
+          `Permiso denegado para la tabla "${targetTable}" en Supabase. Configura la clave service_role (secret) en SUPABASE_SERVICE_ROLE_KEY, o ejecuta en Supabase la función RPC get_repartidores_para_tiendas.`
         ),
         { httpStatus: 502 }
       );
@@ -465,11 +495,34 @@ export async function assignDriverToVendor(
   }
 
   if (!readRes.ok) {
+    // Fallback: Check if secure RPC function toggle_tienda_asociada is available
+    try {
+      const ctrlToggle = new AbortController();
+      const timerToggle = setTimeout(() => ctrlToggle.abort(), 9000);
+      const rpcToggle = await fetch(`${cfg.baseUrl}/rest/v1/rpc/toggle_tienda_asociada`, {
+        method: 'POST',
+        headers: buildSupabaseHeaders(cfg.apiKey!),
+        body: JSON.stringify({
+          p_repartidor_id: driverId,
+          p_tienda_id: vendorId,
+          p_asignar: assign,
+        }),
+        signal: ctrlToggle.signal,
+      });
+      clearTimeout(timerToggle);
+      if (rpcToggle.ok) {
+        const updatedRow = await rpcToggle.json();
+        return mapDriverRow(updatedRow, 'id', 'Asociado', vendorId);
+      }
+    } catch {
+      // Fall through
+    }
+
     const errText = await readRes.text().catch(() => '');
     if (readRes.status === 401 && errText.includes('permission denied')) {
       throw Object.assign(
         new Error(
-          `Permiso denegado para la tabla "${targetTable}" en Supabase. Utiliza la clave service_role (secret) en SUPABASE_SERVICE_ROLE_KEY, o ejecuta en el SQL Editor de Supabase: GRANT SELECT, UPDATE ON public."${targetTable}" TO anon;`
+          `Permiso denegado para la tabla "${targetTable}" en Supabase. Utiliza la clave service_role (secret) en SUPABASE_SERVICE_ROLE_KEY, o agrega la función toggle_tienda_asociada.`
         ),
         { httpStatus: 502 }
       );
@@ -552,6 +605,29 @@ export async function assignDriverToVendor(
   clearTimeout(timerWrite);
 
   if (!patchRes.ok) {
+    // Fallback: Check if secure RPC function toggle_tienda_asociada is available
+    try {
+      const ctrlToggle = new AbortController();
+      const timerToggle = setTimeout(() => ctrlToggle.abort(), 9000);
+      const rpcToggle = await fetch(`${cfg.baseUrl}/rest/v1/rpc/toggle_tienda_asociada`, {
+        method: 'POST',
+        headers: buildSupabaseHeaders(cfg.apiKey!),
+        body: JSON.stringify({
+          p_repartidor_id: driverId,
+          p_tienda_id: vendorId,
+          p_asignar: assign,
+        }),
+        signal: ctrlToggle.signal,
+      });
+      clearTimeout(timerToggle);
+      if (rpcToggle.ok) {
+        const updatedRow = await rpcToggle.json();
+        return mapDriverRow(updatedRow, schema.pkColumn, storeCol, vendorId);
+      }
+    } catch {
+      // Fall through
+    }
+
     const errText = await patchRes.text().catch(() => '');
     throw Object.assign(
       new Error(`No se pudo actualizar la asignación en Supabase (HTTP ${patchRes.status}): ${sanitizeLogMessage(errText).slice(0, 140)}`),
