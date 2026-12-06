@@ -28,9 +28,13 @@ const SAFE_IDENT_REGEX = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
 const PRIORITIZED_STORE_COLUMNS = [
+  'Asociado',
+  'asociado',
+  'asociados',
   'tienda_ids',
   'tiendas_ids',
   'tiendas_asignadas',
+  'tiendas_asociadas',
   'store_ids',
   'vendor_ids',
   'id_tiendas',
@@ -43,7 +47,7 @@ const PRIORITIZED_STORE_COLUMNS = [
   'id_vendor',
 ];
 
-const PLURAL_STORE_COLUMN_HINT = /(?:ids|tiendas|stores|vendors)$/i;
+const PLURAL_STORE_COLUMN_HINT = /(?:ids|tiendas|stores|vendors|asociados?)$/i;
 
 function isPrivateOrLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
@@ -142,7 +146,7 @@ function detectStoreColumn(columns: string[], explicitCol?: string): string | nu
   for (const candidate of PRIORITIZED_STORE_COLUMNS) {
     if (columns.includes(candidate)) return candidate;
   }
-  const fuzzy = columns.find((c) => /tienda|store|vendor/i.test(c));
+  const fuzzy = columns.find((c) => /tienda|store|vendor|asociad/i.test(c));
   return fuzzy || null;
 }
 
@@ -276,7 +280,15 @@ function pickString(row: Record<string, any>, keys: string[]): string | undefine
 }
 
 function resolveDriverActive(row: Record<string, any>): boolean {
-  for (const boolKey of ['activo', 'active', 'disponible', 'available', 'habilitado', 'enabled']) {
+  for (const boolKey of [
+    'is_available',
+    'activo',
+    'active',
+    'disponible',
+    'available',
+    'habilitado',
+    'enabled',
+  ]) {
     if (typeof row[boolKey] === 'boolean') return row[boolKey];
     if (row[boolKey] === 1 || row[boolKey] === '1' || row[boolKey] === 'true') return true;
     if (row[boolKey] === 0 || row[boolKey] === '0' || row[boolKey] === 'false') return false;
@@ -315,8 +327,8 @@ export function mapDriverRow(
     name,
     phone: pickString(row, ['telefono', 'celular', 'whatsapp', 'phone', 'movil', 'tel']),
     email: pickString(row, ['email', 'correo', 'mail']),
-    vehicle: pickString(row, ['vehiculo', 'tipo_vehiculo', 'vehicle', 'transporte', 'medio']),
-    plate: pickString(row, ['placa', 'matricula', 'plate', 'chapa']),
+    vehicle: pickString(row, ['vehicle_type', 'vehiculo', 'tipo_vehiculo', 'vehicle', 'transporte', 'medio']),
+    plate: pickString(row, ['license_plate', 'placa', 'matricula', 'plate', 'chapa']),
     zone: pickString(row, ['zona', 'municipio', 'ciudad', 'zone', 'area', 'provincia']),
     active: resolveDriverActive(row),
     assignedToStore: storeIds.includes(vendorId),
@@ -335,7 +347,6 @@ export async function listDriversForVendor(vendorId: number): Promise<{
   }
 
   let targetTable = cfg.table;
-  let queryUrl = `${cfg.baseUrl}/rest/v1/${encodeURIComponent(targetTable)}?select=*&limit=500`;
 
   const executeFetch = async (tableName: string) => {
     const ctrl = new AbortController();
