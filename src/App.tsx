@@ -1345,18 +1345,17 @@ export default function App() {
         );
         return true;
       } else {
-        const errMsg = data.message || 'No se pudo crear el producto. Revisa los datos e intenta de nuevo.';
+        const errMsg = data?.message || 'No se pudo crear el producto. Revisa los datos e intenta de nuevo.';
         addToast('error', 'Error al Crear Producto', errMsg);
-        return false;
+        throw new Error(errMsg);
       }
     } catch (err: any) {
       console.error('Error creating product:', err);
-      addToast(
-        'error',
-        'Error de Conexión',
-        'No se pudo conectar con el servidor para crear el producto. Inténtalo nuevamente.'
-      );
-      return false;
+      const fallbackMsg = err?.message || 'No se pudo conectar con el servidor para crear el producto. Inténtalo nuevamente.';
+      if (!err?.message) {
+        addToast('error', 'Error de Conexión', fallbackMsg);
+      }
+      throw new Error(fallbackMsg);
     }
   };
 

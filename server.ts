@@ -3152,22 +3152,45 @@ app.post('/api/woocommerce/products', async (req, res) => {
   let lastErrorDetail = '';
 
   // 1. Try Dokan Lite native vendor endpoint first (author = authenticated vendor)
-  const vendorHeaders = await getVendorSessionHeaders(session, false);
+  let vendorHeaders = await getVendorSessionHeaders(session, false);
+  let dokanClientHttpStatus: number | null = null;
+  let dokanFriendlyMessage: string | null = null;
+
   if (vendorHeaders) {
-    const dokanCtrl = new AbortController();
-    const dokanTimeout = setTimeout(() => dokanCtrl.abort(), 12000);
-    const tDokan = performance.now();
-    externalRequests++;
+    const dokanPayload = dokanCreateImages ? { ...payload, images: dokanCreateImages } : payload;
+
+    const sendDokanCreate = async (headersToUse: Record<string, string>) => {
+      const dokanCtrl = new AbortController();
+      const dokanTimeout = setTimeout(() => dokanCtrl.abort(), 12000);
+      const tDokan = performance.now();
+      externalRequests++;
+      try {
+        const r = await fetch(`${WC_STORE_URL}/wp-json/dokan/v1/products`, {
+          method: 'POST',
+          headers: headersToUse,
+          body: JSON.stringify(dokanPayload),
+          signal: dokanCtrl.signal,
+        });
+        clearTimeout(dokanTimeout);
+        externalDurationMs += Math.round(performance.now() - tDokan);
+        return r;
+      } catch (err) {
+        clearTimeout(dokanTimeout);
+        externalDurationMs += Math.round(performance.now() - tDokan);
+        throw err;
+      }
+    };
+
     try {
-      const dokanPayload = dokanCreateImages ? { ...payload, images: dokanCreateImages } : payload;
-      const dokanRes = await fetch(`${WC_STORE_URL}/wp-json/dokan/v1/products`, {
-        method: 'POST',
-        headers: vendorHeaders,
-        body: JSON.stringify(dokanPayload),
-        signal: dokanCtrl.signal,
-      });
-      clearTimeout(dokanTimeout);
-      externalDurationMs += Math.round(performance.now() - tDokan);
+      let dokanRes = await sendDokanCreate(vendorHeaders);
+      if (dokanRes.status === 401 || dokanRes.status === 403) {
+        const refreshedHeaders = await getVendorSessionHeaders(session, true);
+        if (refreshedHeaders) {
+          vendorHeaders = refreshedHeaders;
+          dokanRes = await sendDokanCreate(refreshedHeaders);
+        }
+      }
+
       if (dokanRes.ok) {
         createdJson = await dokanRes.json().catch(() => null);
         // If Dokan created the product without setting featured image (_thumbnail_id), ensure via wc/v3
@@ -3191,17 +3214,33 @@ app.post('/api/woocommerce/products', async (req, res) => {
           }
         }
       } else {
-        lastErrorDetail = `Dokan HTTP ${dokanRes.status}`;
+        const errBodyText = await dokanRes.text().catch(() => '');
+        let parsedErr: any = null;
+        try {
+          parsedErr = JSON.parse(errBodyText);
+        } catch {
+          parsedErr = null;
+        }
+        const errCode = String(parsedErr?.code || '');
+        const rawErrMsg = String(parsedErr?.message || '');
+        lastErrorDetail = `Dokan HTTP ${dokanRes.status}: ${sanitizeLogMessage(errCode || rawErrMsg || errBodyText).slice(0, 140)}`;
+
+        if (dokanRes.status === 400) {
+          dokanClientHttpStatus = 400;
+          if (/sku/i.test(errCode) || /sku/i.test(rawErrMsg)) {
+            dokanFriendlyMessage = 'Ese código SKU ya existe en otro producto. Cambia el SKU e inténtalo de nuevo.';
+          } else if (rawErrMsg) {
+            dokanFriendlyMessage = sanitizeLogMessage(rawErrMsg).slice(0, 180);
+          }
+        }
       }
     } catch (e: any) {
-      clearTimeout(dokanTimeout);
-      externalDurationMs += Math.round(performance.now() - tDokan);
       lastErrorDetail = sanitizeLogMessage(e?.message || '');
     }
   }
 
-  // 2. Fallback to WC REST API with server-enforced vendorId metadata
-  if (!createdJson) {
+  // 2. Fallback to WC REST API with server-enforced vendorId metadata (skip if Dokan rejected 400 validation like duplicate SKU)
+  if (!createdJson && dokanClientHttpStatus !== 400) {
     const adminHeaders = getWcAdminHeaders();
     if (adminHeaders) {
       const wcCtrl = new AbortController();
@@ -3222,6 +3261,10 @@ app.post('/api/woocommerce/products', async (req, res) => {
         } else {
           const txt = await wcRes.text().catch(() => '');
           lastErrorDetail = `WC HTTP ${wcRes.status}: ${sanitizeLogMessage(txt).slice(0, 160)}`;
+          if (wcRes.status === 400 && /sku/i.test(txt)) {
+            dokanClientHttpStatus = 400;
+            dokanFriendlyMessage = 'Ese código SKU ya existe en otro producto. Cambia el SKU e inténtalo de nuevo.';
+          }
         }
       } catch (e: any) {
         clearTimeout(wcTimeout);
@@ -3232,6 +3275,7 @@ app.post('/api/woocommerce/products', async (req, res) => {
   }
 
   if (!createdJson) {
+    const responseStatus = dokanClientHttpStatus || 502;
     recordOperationMetric({
       endpoint: '/api/woocommerce/products',
       opType: 'product_create',
@@ -3240,14 +3284,13 @@ app.post('/api/woocommerce/products', async (req, res) => {
       externalRequests,
       externalDurationMs,
       productsCount: 1,
-      httpStatus: 502,
+      httpStatus: responseStatus,
       cacheStatus: 'n/a',
       error: lastErrorDetail,
     });
-    return res.status(502).json({
+    return res.status(responseStatus).json({
       success: false,
-      message: 'No se pudo crear el producto en tu tienda. Revisa los datos e inténtalo de nuevo.',
-      errorDetail: lastErrorDetail,
+      message: dokanFriendlyMessage || 'No se pudo crear el producto en tu tienda. Revisa los datos e inténtalo de nuevo.',
     });
   }
 

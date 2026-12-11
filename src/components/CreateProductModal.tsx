@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { X, Upload, Check, DollarSign, PackagePlus, AlertCircle, Loader2, Image as ImageIcon } from 'lucide-react';
 import { Product, StoreConfig, DokanVendor } from '../types';
 
@@ -10,6 +10,12 @@ interface CreateProductModalProps {
   config: StoreConfig;
   onCreateProduct: (newProductData: Partial<Product>) => Promise<boolean>;
 }
+
+const generateUniqueSku = () => {
+  const timePart = Date.now().toString(36).toUpperCase().slice(-4);
+  const randPart = Math.floor(Math.random() * 9000 + 1000);
+  return `SKU-${timePart}${randPart}`;
+};
 
 export const CreateProductModal: React.FC<CreateProductModalProps> = ({
   isOpen,
@@ -26,7 +32,7 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
   const [salePrice, setSalePrice] = useState('');
   const [stockQuantity, setStockQuantity] = useState('10');
   const [stockStatus, setStockStatus] = useState<'instock' | 'outofstock'>('instock');
-  const [sku, setSku] = useState(`SKU-${Math.floor(Math.random() * 89999 + 10000)}`);
+  const [sku, setSku] = useState(() => generateUniqueSku());
   const [category, setCategory] = useState(categories[0] || 'General');
   const [customCategory, setCustomCategory] = useState('');
   const [imageUrl, setImageUrl] = useState('');
@@ -36,6 +42,33 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
   const [imageId, setImageId] = useState<number | undefined>(undefined);
   const [uploadSuccessMsg, setUploadSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const resetFormState = () => {
+    setName('');
+    setRegularPrice('');
+    setSalePrice('');
+    setStockQuantity('10');
+    setStockStatus('instock');
+    setSku(generateUniqueSku());
+    setCategory(categories[0] || 'General');
+    setCustomCategory('');
+    setImageUrl('');
+    setImageId(undefined);
+    setDescription('');
+    setUploadSuccessMsg(null);
+    setErrorMsg(null);
+    setIsSubmitting(false);
+    setIsUploadingImage(false);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen) {
+      resetFormState();
+    }
+  }, [isOpen]);
 
   // File upload handler - Uploads directly to WordPress Media Database
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -98,6 +131,11 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
 
+    if (isUploadingImage) {
+      setErrorMsg('Espera un momento a que termine de subirse la imagen.');
+      return;
+    }
+
     const cleanName = name.trim();
     if (!cleanName) {
       setErrorMsg('Por favor ingresa el nombre del producto.');
@@ -117,7 +155,8 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
     }
 
     const parsedQty = parseInt(stockQuantity, 10);
-    const finalCategory = customCategory.trim() || category;
+    const finalCategory =
+      category === 'Otra' ? customCategory.trim() || categories[0] || 'General' : category;
 
     const newProductPayload: Partial<Product> = {
       vendorId: vendor.id,
@@ -126,9 +165,9 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
       salePrice: parsedSale,
       price: parsedSale !== undefined && parsedSale > 0 ? parsedSale : parsedRegular,
       stockQuantity: isNaN(parsedQty) ? 0 : parsedQty,
-      stockStatus: (isNaN(parsedQty) || parsedQty <= 0) ? 'outofstock' : stockStatus,
+      stockStatus: isNaN(parsedQty) || parsedQty <= 0 ? 'outofstock' : stockStatus,
       manageStock: true,
-      sku: sku.trim() || `SKU-${Date.now().toString().slice(-6)}`,
+      sku: sku.trim() || generateUniqueSku(),
       category: finalCategory,
       imageUrl: imageUrl.trim().startsWith('http')
         ? imageUrl.trim()
@@ -141,13 +180,7 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
     try {
       const success = await onCreateProduct(newProductPayload);
       if (success) {
-        // Reset state & close
-        setName('');
-        setRegularPrice('');
-        setSalePrice('');
-        setImageUrl('');
-        setImageId(undefined);
-        setDescription('');
+        resetFormState();
         onClose();
       }
     } catch (err: any) {
@@ -386,7 +419,11 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
                   type="url"
                   placeholder="Enlace directo de la foto (opcional)"
                   value={imageUrl.startsWith('data:') ? '' : imageUrl}
-                  onChange={(e) => setImageUrl(e.target.value)}
+                  onChange={(e) => {
+                    setImageUrl(e.target.value);
+                    setImageId(undefined);
+                    setUploadSuccessMsg(null);
+                  }}
                   disabled={isSubmitting || isUploadingImage}
                   className="w-full px-3 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg text-xs text-[#0F172A] focus:outline-none focus:border-[#FF5A00]"
                 />
@@ -399,28 +436,44 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
                   <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setImageUrl('https://merqba.com/wp-content/uploads/2026/05/cropped-merqba-logo-icon.png')}
+                      onClick={() => {
+                        setImageUrl('https://merqba.com/wp-content/uploads/2026/05/cropped-merqba-logo-icon.png');
+                        setImageId(undefined);
+                        setUploadSuccessMsg(null);
+                      }}
                       className="px-2 py-0.5 text-[10px] bg-slate-100 hover:bg-[#FF5A00]/10 hover:text-[#FF5A00] rounded-md border border-slate-200 transition-colors cursor-pointer"
                     >
                       Logo Merqba
                     </button>
                     <button
                       type="button"
-                      onClick={() => setImageUrl('https://images.unsplash.com/photo-1581783342308-f792dbdd27c5.jpg')}
+                      onClick={() => {
+                        setImageUrl('https://images.unsplash.com/photo-1581783342308-f792dbdd27c5.jpg');
+                        setImageId(undefined);
+                        setUploadSuccessMsg(null);
+                      }}
                       className="px-2 py-0.5 text-[10px] bg-slate-100 hover:bg-[#FF5A00]/10 hover:text-[#FF5A00] rounded-md border border-slate-200 transition-colors cursor-pointer"
                     >
                       Ferretería / Herramientas
                     </button>
                     <button
                       type="button"
-                      onClick={() => setImageUrl('https://images.unsplash.com/photo-1550751827-4bd374c3f58b.jpg')}
+                      onClick={() => {
+                        setImageUrl('https://images.unsplash.com/photo-1550751827-4bd374c3f58b.jpg');
+                        setImageId(undefined);
+                        setUploadSuccessMsg(null);
+                      }}
                       className="px-2 py-0.5 text-[10px] bg-slate-100 hover:bg-[#FF5A00]/10 hover:text-[#FF5A00] rounded-md border border-slate-200 transition-colors cursor-pointer"
                     >
                       Electricidad / Luces
                     </button>
                     <button
                       type="button"
-                      onClick={() => setImageUrl('https://images.unsplash.com/photo-1522337360788-8b13dee7a37e.jpg')}
+                      onClick={() => {
+                        setImageUrl('https://images.unsplash.com/photo-1522337360788-8b13dee7a37e.jpg');
+                        setImageId(undefined);
+                        setUploadSuccessMsg(null);
+                      }}
                       className="px-2 py-0.5 text-[10px] bg-slate-100 hover:bg-[#FF5A00]/10 hover:text-[#FF5A00] rounded-md border border-slate-200 transition-colors cursor-pointer"
                     >
                       Belleza / Cuidado
