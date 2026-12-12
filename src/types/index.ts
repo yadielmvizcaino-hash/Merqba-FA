@@ -30,11 +30,21 @@ export interface Product {
   imageUrl: string;
   imageId?: number;
   category: string;
+  categoryId?: number;
   description?: string;
   tags?: string[];
   lastModified?: string;
   isModifiedLocally?: boolean;
   isNew?: boolean;
+}
+
+export interface StoreCategory {
+  id: number;
+  name: string;
+  parent: number;
+  parentName?: string;
+  label: string;
+  count: number;
 }
 
 export interface WebhookLog {

@@ -1,12 +1,14 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { X, Upload, Check, DollarSign, PackagePlus, AlertCircle, Loader2, Image as ImageIcon } from 'lucide-react';
-import { Product, StoreConfig, DokanVendor } from '../types';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { X, Upload, Check, DollarSign, PackagePlus, AlertCircle, Loader2, Image as ImageIcon, Search } from 'lucide-react';
+import { Product, StoreConfig, DokanVendor, StoreCategory } from '../types';
 
 interface CreateProductModalProps {
   isOpen: boolean;
   onClose: () => void;
   vendor: DokanVendor;
   categories: string[];
+  storeCategories?: StoreCategory[];
+  isLoadingCategories?: boolean;
   config: StoreConfig;
   onCreateProduct: (newProductData: Partial<Product>) => Promise<boolean>;
 }
@@ -22,6 +24,8 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
   onClose,
   vendor,
   categories,
+  storeCategories = [],
+  isLoadingCategories = false,
   config,
   onCreateProduct,
 }) => {
@@ -33,6 +37,8 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
   const [stockQuantity, setStockQuantity] = useState('10');
   const [stockStatus, setStockStatus] = useState<'instock' | 'outofstock'>('instock');
   const [sku, setSku] = useState(() => generateUniqueSku());
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
+  const [categorySearch, setCategorySearch] = useState('');
   const [category, setCategory] = useState(categories[0] || 'General');
   const [customCategory, setCustomCategory] = useState('');
   const [imageUrl, setImageUrl] = useState('');
@@ -43,6 +49,45 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
   const [uploadSuccessMsg, setUploadSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const hasLiveStoreCategories = storeCategories.length > 0;
+
+  const filteredStoreCategories = useMemo(() => {
+    const q = categorySearch.trim().toLowerCase();
+    if (!q) return storeCategories;
+    return storeCategories.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.label.toLowerCase().includes(q) ||
+        (c.parentName || '').toLowerCase().includes(q)
+    );
+  }, [storeCategories, categorySearch]);
+
+  const groupedStoreCategories = useMemo(() => {
+    const groups = new Map<string, StoreCategory[]>();
+    for (const c of filteredStoreCategories) {
+      const groupTitle = c.parentName || c.name;
+      const list = groups.get(groupTitle) || [];
+      list.push(c);
+      groups.set(groupTitle, list);
+    }
+    return Array.from(groups.entries()).map(([groupLabel, items]) => ({
+      groupLabel,
+      items: items.sort((a, b) => {
+        if (a.parent === 0 && b.parent !== 0) return -1;
+        if (a.parent !== 0 && b.parent === 0) return 1;
+        return a.name.localeCompare(b.name, 'es');
+      }),
+    }));
+  }, [filteredStoreCategories]);
+
+  const defaultStoreCategory = useMemo(() => {
+    if (storeCategories.length === 0) return null;
+    const preferred = storeCategories.find(
+      (c) => !/sin categorizar|uncategorized/i.test(c.name)
+    );
+    return preferred || storeCategories[0];
+  }, [storeCategories]);
+
   const resetFormState = () => {
     setName('');
     setRegularPrice('');
@@ -50,6 +95,8 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
     setStockQuantity('10');
     setStockStatus('instock');
     setSku(generateUniqueSku());
+    setCategorySearch('');
+    setSelectedCategoryId(defaultStoreCategory ? String(defaultStoreCategory.id) : '');
     setCategory(categories[0] || 'General');
     setCustomCategory('');
     setImageUrl('');
@@ -69,6 +116,22 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
       resetFormState();
     }
   }, [isOpen]);
+
+  // If store categories finish loading after modal opened, initialize selectedCategoryId once
+  useEffect(() => {
+    if (isOpen && !selectedCategoryId && defaultStoreCategory) {
+      setSelectedCategoryId(String(defaultStoreCategory.id));
+    }
+  }, [isOpen, selectedCategoryId, defaultStoreCategory]);
+
+  // When category search narrows options, ensure selected value matches a visible option
+  useEffect(() => {
+    if (!hasLiveStoreCategories || filteredStoreCategories.length === 0) return;
+    const stillVisible = filteredStoreCategories.some((c) => String(c.id) === selectedCategoryId);
+    if (!stillVisible) {
+      setSelectedCategoryId(String(filteredStoreCategories[0].id));
+    }
+  }, [hasLiveStoreCategories, filteredStoreCategories, selectedCategoryId]);
 
   // File upload handler - Uploads directly to WordPress Media Database
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -155,8 +218,15 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
     }
 
     const parsedQty = parseInt(stockQuantity, 10);
-    const finalCategory =
-      category === 'Otra' ? customCategory.trim() || categories[0] || 'General' : category;
+    const chosenStoreCat = hasLiveStoreCategories
+      ? storeCategories.find((c) => String(c.id) === selectedCategoryId) || defaultStoreCategory
+      : null;
+
+    const finalCategory = chosenStoreCat
+      ? chosenStoreCat.name
+      : category === 'Otra'
+        ? customCategory.trim() || categories[0] || 'General'
+        : category;
 
     const newProductPayload: Partial<Product> = {
       vendorId: vendor.id,
@@ -169,6 +239,7 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
       manageStock: true,
       sku: sku.trim() || generateUniqueSku(),
       category: finalCategory,
+      categoryId: chosenStoreCat ? chosenStoreCat.id : undefined,
       imageUrl: imageUrl.trim().startsWith('http')
         ? imageUrl.trim()
         : 'https://merqba.com/wp-content/uploads/2026/05/cropped-merqba-logo-icon.png',
@@ -332,56 +403,105 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
           </div>
 
           {/* SKU & Category */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-[#0F172A] mb-1">
-                Código SKU
-              </label>
-              <input
-                type="text"
-                value={sku}
-                onChange={(e) => setSku(e.target.value)}
-                placeholder="SKU-XXXXX"
-                className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg text-xs font-mono text-[#0F172A] focus:outline-none focus:border-[#FF5A00]"
-                disabled={isSubmitting}
-              />
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-[#0F172A] mb-1">
+                  Código SKU
+                </label>
+                <input
+                  type="text"
+                  value={sku}
+                  onChange={(e) => setSku(e.target.value)}
+                  placeholder="SKU-XXXXX"
+                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg text-xs font-mono text-[#0F172A] focus:outline-none focus:border-[#FF5A00]"
+                  disabled={isSubmitting}
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-bold text-[#0F172A]">
+                    Categoría
+                  </label>
+                  {isLoadingCategories && (
+                    <span className="inline-flex items-center gap-1 text-[10px] text-[#64748B]">
+                      <Loader2 className="w-3 h-3 animate-spin text-[#FF5A00]" />
+                      <span>Cargando...</span>
+                    </span>
+                  )}
+                </div>
+
+                {hasLiveStoreCategories ? (
+                  <div className="space-y-1.5">
+                    {storeCategories.length > 12 && (
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={categorySearch}
+                          onChange={(e) => setCategorySearch(e.target.value)}
+                          placeholder="Filtrar categoría..."
+                          disabled={isSubmitting}
+                          className="w-full pl-8 pr-2.5 py-1.5 bg-white border border-[#CBD5E1] rounded-lg text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#FF5A00]"
+                        />
+                      </div>
+                    )}
+                    <select
+                      value={selectedCategoryId}
+                      onChange={(e) => setSelectedCategoryId(e.target.value)}
+                      className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg text-xs text-[#0F172A] focus:outline-none focus:border-[#FF5A00]"
+                      disabled={isSubmitting || filteredStoreCategories.length === 0}
+                    >
+                      {groupedStoreCategories.length > 0 ? (
+                        groupedStoreCategories.map((group) => (
+                          <optgroup key={group.groupLabel} label={group.groupLabel}>
+                            {group.items.map((cat) => (
+                              <option key={cat.id} value={String(cat.id)}>
+                                {cat.parent > 0 ? `— ${cat.name}` : `${cat.name} (General)`}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ))
+                      ) : (
+                        <option value="">Sin coincidencias</option>
+                      )}
+                    </select>
+                  </div>
+                ) : (
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg text-xs text-[#0F172A] focus:outline-none focus:border-[#FF5A00]"
+                    disabled={isSubmitting}
+                  >
+                    {categories.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                    <option value="Otra">Otra...</option>
+                  </select>
+                )}
+              </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-[#0F172A] mb-1">
-                Categoría
-              </label>
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg text-xs text-[#0F172A] focus:outline-none focus:border-[#FF5A00]"
-                disabled={isSubmitting}
-              >
-                {categories.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-                <option value="Otra">Otra...</option>
-              </select>
-            </div>
+            {!hasLiveStoreCategories && category === 'Otra' && (
+              <div>
+                <label className="block text-xs font-bold text-[#0F172A] mb-1">
+                  Escribe el nombre de la categoría
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej: Herramientas, Belleza..."
+                  value={customCategory}
+                  onChange={(e) => setCustomCategory(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg text-xs text-[#0F172A] focus:outline-none focus:border-[#FF5A00]"
+                  disabled={isSubmitting}
+                />
+              </div>
+            )}
           </div>
-
-          {category === 'Otra' && (
-            <div>
-              <label className="block text-xs font-bold text-[#0F172A] mb-1">
-                Escribe el nombre de la categoría
-              </label>
-              <input
-                type="text"
-                placeholder="Ej: Herramientas, Belleza..."
-                value={customCategory}
-                onChange={(e) => setCustomCategory(e.target.value)}
-                className="w-full px-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg text-xs text-[#0F172A] focus:outline-none focus:border-[#FF5A00]"
-                disabled={isSubmitting}
-              />
-            </div>
-          )}
 
           {/* Image Section */}
           <div className="space-y-2">

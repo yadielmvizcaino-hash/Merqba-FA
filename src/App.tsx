@@ -17,7 +17,7 @@ import {
   resetAllData,
 } from './services/storage';
 import { dispatchProductsWebhook, enqueueIncrementalWebhook } from './services/webhook';
-import { Product, DokanVendor, StoreConfig, StatusFilter, SortOption, WebhookLog, StoreOrder, OrdersSummary, DeliveryDriver } from './types';
+import { Product, DokanVendor, StoreConfig, StatusFilter, SortOption, WebhookLog, StoreOrder, OrdersSummary, DeliveryDriver, StoreCategory } from './types';
 import { Header } from './components/Header';
 import { VendorBar } from './components/VendorBar';
 import { FilterBar } from './components/FilterBar';
@@ -153,6 +153,8 @@ export default function App() {
   const [isRefreshingDrivers, setIsRefreshingDrivers] = useState<boolean>(false);
   const [driversError, setDriversError] = useState<string | null>(null);
   const [savingDriverId, setSavingDriverId] = useState<string | null>(null);
+  const [storeCategories, setStoreCategories] = useState<StoreCategory[]>([]);
+  const [isLoadingStoreCategories, setIsLoadingStoreCategories] = useState<boolean>(false);
 
   // Refs for fresh closures, request cancellation, and debouncing
   const productsRef = useRef<Product[]>(products);
@@ -812,6 +814,7 @@ export default function App() {
       }
       return;
     }
+    fetchStoreCategories(true);
     await fetchProductsPage({ page: currentPage, search: searchQuery, refresh: true, silent });
   };
 
@@ -1103,6 +1106,36 @@ export default function App() {
     fetchOrdersPage({ page: 1, status: 'all', search: '', dateFrom: '', dateTo: '' });
   };
 
+  const fetchStoreCategories = async (forceRefresh = false) => {
+    if (isLoadingStoreCategories) return;
+    setIsLoadingStoreCategories(true);
+    try {
+      const res = await fetch(
+        `/api/woocommerce/store-categories${forceRefresh ? '?refresh=1' : ''}`,
+        {
+          headers: getAuthHeaders(),
+          credentials: 'include',
+        }
+      );
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.success && Array.isArray(data.categories)) {
+          setStoreCategories(data.categories);
+        }
+      }
+    } catch {
+      // Fall back to vendorCategories silently
+    } finally {
+      setIsLoadingStoreCategories(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isAuthenticated && storeCategories.length === 0) {
+      fetchStoreCategories(false);
+    }
+  }, [isAuthenticated]);
+
   const fetchDrivers = async (forceRefresh = false) => {
     if (forceRefresh) setIsRefreshingDrivers(true);
     else setIsLoadingDrivers(true);
@@ -1312,6 +1345,9 @@ export default function App() {
 
   // Open creation modal (without creating dummy products or premature notifications)
   const handleOpenCreateProduct = () => {
+    if (storeCategories.length === 0) {
+      fetchStoreCategories(false);
+    }
     setIsCreateProductOpen(true);
   };
 
@@ -1753,6 +1789,8 @@ export default function App() {
         onClose={() => setIsCreateProductOpen(false)}
         vendor={currentVendor}
         categories={vendorCategories}
+        storeCategories={storeCategories}
+        isLoadingCategories={isLoadingStoreCategories}
         config={config}
         onCreateProduct={handleSaveNewProduct}
       />

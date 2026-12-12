@@ -961,6 +961,149 @@ async function fetchVendorCategories(vendorId: number): Promise<{ categories: st
   return { categories, externalCalls, externalMs };
 }
 
+export interface GlobalStoreCategory {
+  id: number;
+  name: string;
+  parent: number;
+  parentName?: string;
+  label: string;
+  count: number;
+}
+
+const GLOBAL_CATEGORIES_TTL_MS = 10 * 60 * 1000;
+let globalCategoriesCache: { data: GlobalStoreCategory[]; fetchedAt: number } | null = null;
+let globalCategoriesInFlight: Promise<GlobalStoreCategory[]> | null = null;
+
+function decodeCategoryText(raw: unknown): string {
+  return String(raw || '')
+    .replace(/&#038;|&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim();
+}
+
+async function fetchGlobalStoreCategories(forceRefresh = false): Promise<GlobalStoreCategory[]> {
+  if (!forceRefresh && globalCategoriesCache && Date.now() - globalCategoriesCache.fetchedAt < GLOBAL_CATEGORIES_TTL_MS) {
+    return globalCategoriesCache.data;
+  }
+  if (!forceRefresh && globalCategoriesInFlight) {
+    return globalCategoriesInFlight;
+  }
+
+  const runner = (async (): Promise<GlobalStoreCategory[]> => {
+    const rawItems: Array<{ id: number; name: string; parent: number; count: number }> = [];
+    const maxPages = 5;
+
+    for (let page = 1; page <= maxPages; page++) {
+      const ctrl = new AbortController();
+      const timeout = setTimeout(() => ctrl.abort(), 8000);
+      try {
+        const res = await fetch(
+          `${WC_STORE_URL}/wp-json/wp/v2/product_cat?per_page=100&page=${page}&_fields=id,name,parent,count`,
+          {
+            headers: { 'User-Agent': 'MerqbaFA/2.0', Accept: 'application/json' },
+            signal: ctrl.signal,
+          }
+        );
+        clearTimeout(timeout);
+        if (!res.ok) break;
+
+        const batch = await res.json();
+        if (!Array.isArray(batch) || batch.length === 0) break;
+
+        for (const item of batch) {
+          const id = Number(item?.id || 0);
+          const name = decodeCategoryText(item?.name);
+          if (id > 0 && name) {
+            rawItems.push({
+              id,
+              name,
+              parent: Number(item?.parent || 0),
+              count: Number(item?.count || 0),
+            });
+          }
+        }
+
+        const totalPages = parseInt(res.headers.get('x-wp-totalpages') || '1', 10);
+        if (isNaN(totalPages) || page >= totalPages) break;
+      } catch {
+        clearTimeout(timeout);
+        break;
+      }
+    }
+
+    // Fallback to WooCommerce Store API if wp/v2/product_cat is disabled
+    if (rawItems.length === 0) {
+      const ctrl = new AbortController();
+      const timeout = setTimeout(() => ctrl.abort(), 8000);
+      try {
+        const res = await fetch(`${WC_STORE_URL}/wp-json/wc/store/v1/products/categories?per_page=100`, {
+          headers: { 'User-Agent': 'MerqbaFA/2.0', Accept: 'application/json' },
+          signal: ctrl.signal,
+        });
+        clearTimeout(timeout);
+        if (res.ok) {
+          const list = await res.json();
+          if (Array.isArray(list)) {
+            for (const item of list) {
+              const id = Number(item?.id || 0);
+              const name = decodeCategoryText(item?.name);
+              if (id > 0 && name) {
+                rawItems.push({
+                  id,
+                  name,
+                  parent: Number(item?.parent || 0),
+                  count: Number(item?.count || 0),
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        clearTimeout(timeout);
+      }
+    }
+
+    const byId = new Map<number, { id: number; name: string; parent: number; count: number }>();
+    for (const item of rawItems) {
+      byId.set(item.id, item);
+    }
+
+    const formatted: GlobalStoreCategory[] = Array.from(byId.values()).map((c) => {
+      const parentObj = c.parent > 0 ? byId.get(c.parent) : undefined;
+      return {
+        id: c.id,
+        name: c.name,
+        parent: c.parent,
+        parentName: parentObj?.name,
+        label: parentObj ? `${parentObj.name} › ${c.name}` : c.name,
+        count: c.count,
+      };
+    });
+
+    formatted.sort((a, b) => {
+      const aUncat = /sin categorizar|uncategorized/i.test(a.name) ? 1 : 0;
+      const bUncat = /sin categorizar|uncategorized/i.test(b.name) ? 1 : 0;
+      if (aUncat !== bUncat) return aUncat - bUncat;
+      return a.label.localeCompare(b.label, 'es');
+    });
+
+    if (formatted.length > 0) {
+      globalCategoriesCache = { data: formatted, fetchedAt: Date.now() };
+    }
+    return formatted;
+  })();
+
+  globalCategoriesInFlight = runner;
+  try {
+    return await runner;
+  } finally {
+    globalCategoriesInFlight = null;
+  }
+}
+
 // Execute Dokan Store paginated fetch with _fields optimization (NO global wc/v3 fallback!)
 async function fetchDokanStorePage(
   session: ActiveSession,
@@ -2270,6 +2413,17 @@ app.get('/api/woocommerce/categories', async (req, res) => {
   return res.json({ success: true, categories: info.categories });
 });
 
+// 2b-bis. Global WooCommerce Store Categories Tree (all marketplace categories + subcategories)
+app.get('/api/woocommerce/store-categories', async (req, res) => {
+  const session = getSessionFromRequest(req);
+  if (!session) {
+    return res.status(401).json({ success: false, authRequired: true, message: 'Sesión requerida.' });
+  }
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const categories = await fetchGlobalStoreCategories(forceRefresh);
+  return res.json({ success: true, categories });
+});
+
 // 3. Upload Product Image via WordPress REST /wp/v2/media (no xmlrpc hardcoded credentials!)
 app.post('/api/woocommerce/upload-image', async (req, res) => {
   const start = performance.now();
@@ -3128,6 +3282,21 @@ app.post('/api/woocommerce/products', async (req, res) => {
   const dokanCreateImages = buildFeaturedImagesPayload(newProductData.imageUrl, newProductData.imageId, true);
   const wcCreateImages = buildFeaturedImagesPayload(newProductData.imageUrl, newProductData.imageId, false);
 
+  let resolvedCategoryPayload: Array<{ id?: number; name?: string }> | undefined;
+  const requestedCategoryId = Number(newProductData.categoryId || 0);
+  const requestedCategoryName = String(newProductData.category || '').trim();
+
+  if (requestedCategoryId > 0) {
+    resolvedCategoryPayload = [{ id: requestedCategoryId }];
+  } else if (requestedCategoryName) {
+    const storeCats = await fetchGlobalStoreCategories(false).catch(() => [] as GlobalStoreCategory[]);
+    const lowerName = requestedCategoryName.toLowerCase();
+    const matched =
+      storeCats.find((c) => c.label.toLowerCase() === lowerName) ||
+      storeCats.find((c) => c.name.toLowerCase() === lowerName);
+    resolvedCategoryPayload = matched ? [{ id: matched.id }] : [{ name: requestedCategoryName }];
+  }
+
   const payload: any = {
     name: String(newProductData.name).trim(),
     type: 'simple',
@@ -3141,7 +3310,7 @@ app.post('/api/woocommerce/products', async (req, res) => {
     stock_quantity: qty,
     sku: newProductData.sku || `SKU-${Date.now().toString().slice(-6)}`,
     images: wcCreateImages,
-    categories: newProductData.category ? [{ name: newProductData.category }] : undefined,
+    categories: resolvedCategoryPayload,
     description: newProductData.description || '',
     meta_data: [{ key: '_dokan_vendor_id', value: String(vendorId) }],
   };
