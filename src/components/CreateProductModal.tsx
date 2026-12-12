@@ -389,10 +389,10 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
               <label className="block text-xs font-bold text-[#0F172A]">
                 Imagen del Producto
               </label>
-              <span className="text-[10px] text-[#64748B]">Sube una foto o pega un enlace</span>
+              <span className="text-[10px] text-[#64748B]">Sube una foto desde tu galería</span>
             </div>
 
-            <div className="flex items-start gap-3">
+            <div className="flex items-center gap-3">
               <div className="relative w-16 h-16 rounded-xl overflow-hidden border-2 border-[#CBD5E1] bg-[#F1F5F9] shrink-0 flex items-center justify-center">
                 {imageUrl ? (
                   <img
@@ -414,107 +414,39 @@ export const CreateProductModal: React.FC<CreateProductModalProps> = ({
                 )}
               </div>
 
-              <div className="flex-1 space-y-2">
+              <div className="flex-1 flex flex-wrap items-center gap-2">
                 <input
-                  type="url"
-                  placeholder="Enlace directo de la foto (opcional)"
-                  value={imageUrl.startsWith('data:') ? '' : imageUrl}
-                  onChange={(e) => {
-                    setImageUrl(e.target.value);
-                    setImageId(undefined);
-                    setUploadSuccessMsg(null);
-                  }}
-                  disabled={isSubmitting || isUploadingImage}
-                  className="w-full px-3 py-1.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg text-xs text-[#0F172A] focus:outline-none focus:border-[#FF5A00]"
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleFileChange}
+                  className="hidden"
                 />
-
-                {/* Presets for quick selection */}
-                <div>
-                  <span className="text-[10px] font-semibold text-[#64748B] block mb-1">
-                    O elige una imagen de catálogo sugerida:
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setImageUrl('https://merqba.com/wp-content/uploads/2026/05/cropped-merqba-logo-icon.png');
-                        setImageId(undefined);
-                        setUploadSuccessMsg(null);
-                      }}
-                      className="px-2 py-0.5 text-[10px] bg-slate-100 hover:bg-[#FF5A00]/10 hover:text-[#FF5A00] rounded-md border border-slate-200 transition-colors cursor-pointer"
-                    >
-                      Logo Merqba
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setImageUrl('https://images.unsplash.com/photo-1581783342308-f792dbdd27c5.jpg');
-                        setImageId(undefined);
-                        setUploadSuccessMsg(null);
-                      }}
-                      className="px-2 py-0.5 text-[10px] bg-slate-100 hover:bg-[#FF5A00]/10 hover:text-[#FF5A00] rounded-md border border-slate-200 transition-colors cursor-pointer"
-                    >
-                      Ferretería / Herramientas
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setImageUrl('https://images.unsplash.com/photo-1550751827-4bd374c3f58b.jpg');
-                        setImageId(undefined);
-                        setUploadSuccessMsg(null);
-                      }}
-                      className="px-2 py-0.5 text-[10px] bg-slate-100 hover:bg-[#FF5A00]/10 hover:text-[#FF5A00] rounded-md border border-slate-200 transition-colors cursor-pointer"
-                    >
-                      Electricidad / Luces
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setImageUrl('https://images.unsplash.com/photo-1522337360788-8b13dee7a37e.jpg');
-                        setImageId(undefined);
-                        setUploadSuccessMsg(null);
-                      }}
-                      className="px-2 py-0.5 text-[10px] bg-slate-100 hover:bg-[#FF5A00]/10 hover:text-[#FF5A00] rounded-md border border-slate-200 transition-colors cursor-pointer"
-                    >
-                      Belleza / Cuidado
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 pt-0.5">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleFileChange}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={isSubmitting || isUploadingImage}
-                    className="py-1 px-2.5 border border-[#CBD5E1] hover:border-[#FF5A00] bg-[#F8FAFC] hover:bg-white text-[11px] font-medium text-[#475569] rounded-md transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs disabled:opacity-50"
-                  >
-                    {isUploadingImage ? (
-                      <>
-                        <Loader2 className="w-3 h-3 text-[#FF5A00] animate-spin" />
-                        <span>Subiendo imagen...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Upload className="w-3 h-3 text-[#FF5A00]" />
-                        <span>Cargar desde galería</span>
-                      </>
-                    )}
-                  </button>
-
-                  {uploadSuccessMsg && (
-                    <span className="text-[10px] text-emerald-600 font-semibold flex items-center gap-1">
-                      <Check className="w-3 h-3" />
-                      <span>{uploadSuccessMsg}</span>
-                    </span>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isSubmitting || isUploadingImage}
+                  className="py-2 px-3 border border-[#CBD5E1] hover:border-[#FF5A00] bg-[#F8FAFC] hover:bg-white text-xs font-medium text-[#475569] rounded-lg transition-all flex items-center gap-2 cursor-pointer shadow-2xs disabled:opacity-50"
+                >
+                  {isUploadingImage ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 text-[#FF5A00] animate-spin" />
+                      <span>Subiendo imagen...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-3.5 h-3.5 text-[#FF5A00]" />
+                      <span>Cargar desde galería</span>
+                    </>
                   )}
-                </div>
+                </button>
+
+                {uploadSuccessMsg && (
+                  <span className="text-[11px] text-emerald-600 font-semibold flex items-center gap-1">
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{uploadSuccessMsg}</span>
+                  </span>
+                )}
               </div>
             </div>
           </div>
