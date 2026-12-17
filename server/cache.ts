@@ -262,6 +262,9 @@ export interface OrderPageCacheData {
     pendingTotal: number;
     pendingCount: number;
     refundedTotal: number;
+    validOrdersCount: number;
+    metricsScope: 'all' | 'partial' | 'page';
+    metricsCount: number;
     currency: string;
   };
 }

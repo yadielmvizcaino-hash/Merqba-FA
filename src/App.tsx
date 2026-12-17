@@ -119,10 +119,7 @@ export default function App() {
   // Workspace navigation tab ('products' | 'finance' | 'drivers')
   const [activeTab, setActiveTab] = useState<'products' | 'finance' | 'drivers'>('products');
 
-  // Finance / Store sales state
-  const [orders, setOrders] = useState<StoreOrder[]>([]);
-  const [ordersSummary, setOrdersSummary] = useState<OrdersSummary | null>(null);
-  const [ordersMetrics, setOrdersMetrics] = useState<OrderPageMetrics>({
+  const EMPTY_ORDER_METRICS: OrderPageMetrics = {
     grossTotal: 0,
     netEarning: 0,
     completedTotal: 0,
@@ -130,8 +127,16 @@ export default function App() {
     pendingTotal: 0,
     pendingCount: 0,
     refundedTotal: 0,
+    validOrdersCount: 0,
+    metricsScope: 'all',
+    metricsCount: 0,
     currency: 'USD',
-  });
+  };
+
+  // Finance / Store sales state
+  const [orders, setOrders] = useState<StoreOrder[]>([]);
+  const [ordersSummary, setOrdersSummary] = useState<OrdersSummary | null>(null);
+  const [ordersMetrics, setOrdersMetrics] = useState<OrderPageMetrics>(EMPTY_ORDER_METRICS);
   const [ordersPage, setOrdersPage] = useState(1);
   const [ordersTotalPages, setOrdersTotalPages] = useState(1);
   const [ordersTotal, setOrdersTotal] = useState(0);
@@ -1222,7 +1227,10 @@ export default function App() {
       if (res.ok && data?.success && data?.order) {
         const completedOrder = data.order;
         setOrders((prev) => prev.map((o) => (o.id === completedOrder.id ? completedOrder : o)));
-        fetchOrdersSummary(true);
+        void Promise.all([
+          fetchOrdersSummary(true),
+          fetchOrdersPage({ page: ordersPage, refresh: true }),
+        ]);
         addToast(
           'success',
           '¡Pedido Completado!',
@@ -1272,6 +1280,7 @@ export default function App() {
     // Clear previous vendor finance data so switching stores never leaks prior orders
     setOrders([]);
     setOrdersSummary(null);
+    setOrdersMetrics(EMPTY_ORDER_METRICS);
     setOrdersError(null);
     setOrdersPage(1);
     setOrdersTotalPages(1);
@@ -1310,6 +1319,7 @@ export default function App() {
     setProducts([]);
     setOrders([]);
     setOrdersSummary(null);
+    setOrdersMetrics(EMPTY_ORDER_METRICS);
     setOrdersError(null);
     setDrivers([]);
     hasLoadedOrdersOnceRef.current = false;

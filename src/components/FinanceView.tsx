@@ -38,6 +38,9 @@ export interface OrderPageMetrics {
   pendingTotal: number;
   pendingCount: number;
   refundedTotal: number;
+  validOrdersCount?: number;
+  metricsScope?: 'all' | 'partial' | 'page';
+  metricsCount?: number;
   currency: string;
 }
 
@@ -232,6 +235,18 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
   const pendingStoreCount = summary
     ? summary.processing + summary.onHold + summary.pending
     : metrics.pendingCount;
+  const validOrdersCount =
+    typeof metrics.validOrdersCount === 'number'
+      ? metrics.validOrdersCount
+      : orders.filter((o) => !['cancelled', 'failed', 'refunded', 'trash'].includes(String(o.status || '').toLowerCase())).length;
+  const scopeLabel =
+    metrics.metricsScope === 'partial'
+      ? `(Últimos ${metrics.metricsCount || orders.length})`
+      : metrics.metricsScope === 'page'
+        ? `(Pág. ${page})`
+        : hasActiveFilters
+          ? '(Filtrado)'
+          : '';
 
   return (
     <main className="max-w-[2400px] mx-auto px-3 sm:px-6 lg:px-8 py-5 w-full flex-1 space-y-5">
@@ -323,7 +338,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
           <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 flex flex-col justify-between">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                Ventas Brutas {hasActiveFilters || totalPages > 1 ? '(Vista actual)' : ''}
+                Ventas Brutas {scopeLabel}
               </span>
               <TrendingUp className="w-4 h-4 text-[#FF5A00] shrink-0" />
             </div>
@@ -331,7 +346,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               {formatCurrency(metrics.grossTotal, displayCurrencySymbol, metrics.currency)}
             </div>
             <p className="mt-1 text-xs text-[#64748B] tabular-nums">
-              {orders.length} {orders.length === 1 ? 'pedido válido listado' : 'pedidos listados'} · excluye cancelados
+              {validOrdersCount} {validOrdersCount === 1 ? 'pedido válido' : 'pedidos válidos'} · excluye cancelados y reembolsos
+              {metrics.refundedTotal > 0 ? ` · Reembolsos: ${formatCurrency(metrics.refundedTotal, displayCurrencySymbol, metrics.currency)}` : ''}
             </p>
           </div>
 
@@ -339,7 +355,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
           <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 flex flex-col justify-between">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                Ganancia Neta Tienda
+                Ganancia Neta Tienda {scopeLabel}
               </span>
               <Wallet className="w-4 h-4 text-[#0F172A] shrink-0" />
             </div>
@@ -363,7 +379,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               {formatCurrency(metrics.completedTotal, displayCurrencySymbol, metrics.currency)}
             </div>
             <p className="mt-1 text-xs text-[#64748B] tabular-nums">
-              {metrics.completedCount} en esta página · {completedStoreCount} totales en tienda
+              {metrics.metricsScope === 'all' && !hasActiveFilters
+                ? `${metrics.completedCount} completados en esta tienda`
+                : metrics.metricsScope === 'all'
+                  ? `${metrics.completedCount} en este filtro · ${completedStoreCount} totales en tienda`
+                  : `${metrics.completedCount} en esta vista · ${completedStoreCount} totales en tienda`}
             </p>
           </div>
 
@@ -379,7 +399,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
               {formatCurrency(metrics.pendingTotal, displayCurrencySymbol, metrics.currency)}
             </div>
             <p className="mt-1 text-xs text-[#64748B] tabular-nums">
-              {metrics.pendingCount} en esta página · {pendingStoreCount} activos por cerrar
+              {metrics.metricsScope === 'all' && !hasActiveFilters
+                ? `${metrics.pendingCount} activos por cerrar`
+                : metrics.metricsScope === 'all'
+                  ? `${metrics.pendingCount} en este filtro · ${pendingStoreCount} activos en tienda`
+                  : `${metrics.pendingCount} en esta vista · ${pendingStoreCount} activos por cerrar`}
             </p>
           </div>
         </div>

@@ -1464,7 +1464,11 @@ function mapRawOrder(item: any, vendorId: number) {
   };
 }
 
-function computeOrderPageMetrics(orders: any[]) {
+function computeOrderPageMetrics(
+  orders: any[],
+  metricsScope: 'all' | 'partial' | 'page' = 'all',
+  metricsCount?: number
+) {
   let grossTotal = 0;
   let netEarning = 0;
   let completedTotal = 0;
@@ -1472,24 +1476,41 @@ function computeOrderPageMetrics(orders: any[]) {
   let pendingTotal = 0;
   let pendingCount = 0;
   let refundedTotal = 0;
+  let validOrdersCount = 0;
   const currency = orders[0]?.currency || 'USD';
 
   for (const o of orders) {
-    const st = String(o.status || '').toLowerCase();
-    const isCancelledOrFailed = st === 'cancelled' || st === 'failed';
-    if (!isCancelledOrFailed) {
-      grossTotal += o.total;
-      netEarning += o.vendorEarning;
+    const st = String(o.status || '').toLowerCase().replace(/^wc-/, '');
+    const isExcludedStatus =
+      st === 'cancelled' ||
+      st === 'failed' ||
+      st === 'refunded' ||
+      st === 'trash' ||
+      st === 'checkout-draft' ||
+      st === 'auto-draft';
+
+    const orderTotal = Math.max(0, Number(o.total || 0));
+    const refundAmount = Math.max(0, Number(o.refundTotal || 0));
+    const effectiveGross = Math.max(0, orderTotal - refundAmount);
+    const rawNet = Math.max(0, Number(o.vendorEarning || 0));
+    const effectiveNet = refundAmount > 0 ? Math.min(rawNet, effectiveGross) : rawNet;
+
+    if (!isExcludedStatus) {
+      grossTotal += effectiveGross;
+      netEarning += effectiveNet;
+      validOrdersCount += 1;
     }
+
     if (st === 'completed') {
-      completedTotal += o.total;
+      completedTotal += effectiveGross;
       completedCount += 1;
     } else if (st === 'processing' || st === 'pending' || st === 'on-hold') {
-      pendingTotal += o.total;
+      pendingTotal += effectiveGross;
       pendingCount += 1;
     }
-    if (o.refundTotal > 0 || st === 'refunded') {
-      refundedTotal += o.refundTotal > 0 ? o.refundTotal : o.total;
+
+    if (refundAmount > 0 || st === 'refunded') {
+      refundedTotal += refundAmount > 0 ? refundAmount : orderTotal;
     }
   }
 
@@ -1501,6 +1522,9 @@ function computeOrderPageMetrics(orders: any[]) {
     pendingTotal: Math.round(pendingTotal * 100) / 100,
     pendingCount,
     refundedTotal: Math.round(refundedTotal * 100) / 100,
+    validOrdersCount,
+    metricsScope,
+    metricsCount: metricsCount ?? orders.length,
     currency,
   };
 }
@@ -1535,6 +1559,7 @@ async function fetchDokanVendorOrdersPage(
   const isNumericOrderSearch = /^\d+$/.test(cleanSearch);
   const hasDateRange = Boolean(params.dateFrom || params.dateTo);
   const needsClientSideSlice = Boolean((cleanSearch && !isNumericOrderSearch) || hasDateRange);
+  const canAggregateStoreMetrics = params.page * params.perPage <= 500;
 
   const requestPageFromDokan = async (
     targetPage: number,
@@ -1592,8 +1617,8 @@ async function fetchDokanVendorOrdersPage(
   };
 
   let useWcPrefix = true;
-  const fetchPage = needsClientSideSlice ? 1 : params.page;
-  const fetchPerPage = needsClientSideSlice ? 50 : params.perPage;
+  const fetchPage = canAggregateStoreMetrics || needsClientSideSlice ? 1 : params.page;
+  const fetchPerPage = canAggregateStoreMetrics || needsClientSideSlice ? 100 : params.perPage;
 
   let response = await requestPageFromDokan(fetchPage, fetchPerPage, useWcPrefix);
   if (response.status === 400 && normalizedStatus !== 'all') {
@@ -1612,7 +1637,7 @@ async function fetchDokanVendorOrdersPage(
         search: cleanSearch,
         dateFrom: params.dateFrom,
         dateTo: params.dateTo,
-        metrics: computeOrderPageMetrics([]),
+        metrics: computeOrderPageMetrics([], 'all', 0),
         externalRequests,
         externalDurationMs,
       };
@@ -1639,10 +1664,12 @@ async function fetchDokanVendorOrdersPage(
   let totalHeader = parseInt(response.headers.get('x-wp-total') || '', 10);
   let totalPagesHeader = parseInt(response.headers.get('x-wp-totalpages') || '', 10);
 
-  // Bounded extra pages (max 2 more pages) ONLY when non-numeric search or date range is active across multiple pages
+  // Bounded extra pages (up to 5 pages of 100 = 500 orders) for accurate full-store / filtered metrics
   let combinedRaw = [...rawList];
-  if (needsClientSideSlice && !isNaN(totalPagesHeader) && totalPagesHeader > 1) {
-    const maxPagesToFetch = Math.min(3, totalPagesHeader);
+  let fetchedAllAvailablePages = !isNaN(totalPagesHeader) ? totalPagesHeader <= 1 : rawList.length < fetchPerPage;
+
+  if ((canAggregateStoreMetrics || needsClientSideSlice) && !isNaN(totalPagesHeader) && totalPagesHeader > 1) {
+    const maxPagesToFetch = Math.min(5, totalPagesHeader);
     for (let p = 2; p <= maxPagesToFetch; p++) {
       const nextRes = await requestPageFromDokan(p, fetchPerPage, useWcPrefix);
       if (nextRes.ok) {
@@ -1652,6 +1679,7 @@ async function fetchDokanVendorOrdersPage(
         }
       }
     }
+    fetchedAllAvailablePages = totalPagesHeader <= maxPagesToFetch;
   }
 
   // Strict vendor ownership filter on returned objects (defense-in-depth)
@@ -1688,17 +1716,26 @@ async function fetchDokanVendorOrdersPage(
     });
   }
 
-  const metrics = computeOrderPageMetrics(mappedOrders);
+  const metricsScope: 'all' | 'partial' | 'page' = fetchedAllAvailablePages
+    ? 'all'
+    : canAggregateStoreMetrics || needsClientSideSlice
+      ? 'partial'
+      : 'page';
+  const metrics = computeOrderPageMetrics(mappedOrders, metricsScope, mappedOrders.length);
 
-  if (needsClientSideSlice) {
-    const filteredTotal = mappedOrders.length;
-    const filteredTotalPages = filteredTotal > 0 ? Math.ceil(filteredTotal / params.perPage) : 1;
+  if (canAggregateStoreMetrics || needsClientSideSlice) {
+    const totalMatches = fetchedAllAvailablePages || needsClientSideSlice
+      ? mappedOrders.length
+      : !isNaN(totalHeader)
+        ? totalHeader
+        : mappedOrders.length;
+    const computedTotalPages = totalMatches > 0 ? Math.ceil(totalMatches / params.perPage) : 1;
     const startIdx = (params.page - 1) * params.perPage;
     const pagedOrders = mappedOrders.slice(startIdx, startIdx + params.perPage);
     return {
       orders: pagedOrders,
-      total: filteredTotal,
-      totalPages: filteredTotalPages,
+      total: totalMatches,
+      totalPages: computedTotalPages,
       page: params.page,
       perPage: params.perPage,
       statusFilter: normalizedStatus,
